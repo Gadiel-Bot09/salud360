@@ -5,6 +5,7 @@ import { Toaster } from '@/components/ui/toaster'
 import { getPendingAppointmentsCountToday } from '@/app/admin/appointments/actions'
 import { AdminSidebar } from '@/components/admin/admin-sidebar'
 import { WelcomeNotifier } from '@/components/admin/welcome-notifier'
+import { WhatsAppConnectionGuard } from '@/components/admin/whatsapp-connection-guard'
 import { getSeasonalConfig } from '@/lib/seasonal-theme'
 
 export default async function AdminLayout({ children }: { children: ReactNode }) {
@@ -17,7 +18,7 @@ export default async function AdminLayout({ children }: { children: ReactNode })
 
     const { data: userProfile } = await supabase
         .from('users')
-        .select('full_name, role_id, institution_id, roles(name, permissions, is_system), institutions(id, name, settings_json)')
+        .select('full_name, role_id, institution_id, roles(name, permissions, is_system), institutions(id, name, settings_json, evolution_connected, evolution_instance_name)')
         .eq('id', user.id)
         .single()
     const profile = userProfile as any
@@ -29,9 +30,13 @@ export default async function AdminLayout({ children }: { children: ReactNode })
     const pendingAppointmentsCount = hasPerm('appointments.view') ? await getPendingAppointmentsCountToday() : 0
 
     // Seasonal Theme resolution (Halloween / Christmas / Auto / Disabled)
-    const seasonalSetting = (profile?.institutions as any)?.settings_json?.seasonal_theme || 'auto'
+    const inst = profile?.institutions as any
+    const seasonalSetting = inst?.settings_json?.seasonal_theme || 'auto'
     const seasonal = getSeasonalConfig(seasonalSetting)
-    const institutionName = (profile?.institutions as any)?.name || null
+    const institutionId: string | null = profile?.institution_id || inst?.id || null
+    const institutionName: string | null = inst?.name || null
+    const evolutionInstanceName: string | null = inst?.evolution_instance_name || null
+    const evolutionConnected: boolean = Boolean(inst?.evolution_connected && evolutionInstanceName)
 
     return (
         <div className="flex h-screen overflow-hidden bg-slate-50">
@@ -54,6 +59,7 @@ export default async function AdminLayout({ children }: { children: ReactNode })
                 seasonalTheme={seasonal.activeTheme}
                 institutionName={institutionName}
                 isSuperAdmin={isSuperAdmin}
+                whatsappDisconnected={Boolean(institutionId && !evolutionConnected)}
                 user={{
                     email: user.email || 'usuario@salud360.com',
                     name: profile?.full_name || (user.user_metadata as any)?.full_name || null,
@@ -62,8 +68,18 @@ export default async function AdminLayout({ children }: { children: ReactNode })
             />
 
             {/* Main Content */}
-            <main className="flex-1 overflow-y-auto w-full">
-                {children}
+            <main className="flex-1 overflow-y-auto w-full flex flex-col">
+                <WhatsAppConnectionGuard
+                    institutionId={institutionId}
+                    institutionName={institutionName}
+                    instanceName={evolutionInstanceName}
+                    initialConnected={evolutionConnected}
+                    canManageWhatsApp={hasPerm('whatsapp.manage')}
+                    canManageSettings={hasPerm('settings.manage')}
+                />
+                <div className="flex-1">
+                    {children}
+                </div>
                 <WelcomeNotifier
                     fullName={profile?.full_name || (user.user_metadata as any)?.full_name || null}
                     email={user.email}

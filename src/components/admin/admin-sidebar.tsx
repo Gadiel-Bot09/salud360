@@ -43,6 +43,7 @@ interface AdminSidebarProps {
   seasonalTheme: ActiveSeasonalTheme
   institutionName?: string | null
   isSuperAdmin: boolean
+  whatsappDisconnected?: boolean
   user: {
     email: string
     name: string | null
@@ -56,6 +57,7 @@ interface NavItem {
   icon: React.ElementType
   iconColor?: string
   badge?: number
+  statusDot?: 'online' | 'offline'
   visible: boolean
 }
 
@@ -70,6 +72,7 @@ export function AdminSidebar({
   seasonalTheme,
   institutionName,
   isSuperAdmin,
+  whatsappDisconnected = false,
   user,
 }: AdminSidebarProps) {
   const pathname = usePathname()
@@ -142,7 +145,8 @@ export function AdminSidebar({
           href: '/admin/whatsapp-manager',
           label: 'Conexión WhatsApp',
           icon: Smartphone,
-          iconColor: 'text-green-400',
+          iconColor: whatsappDisconnected ? 'text-rose-400' : 'text-green-400',
+          statusDot: whatsappDisconnected ? 'offline' : undefined,
           visible: permissions.whatsappManage,
         },
       ],
@@ -349,6 +353,17 @@ export function AdminSidebar({
                     )}
                     {item.badge !== undefined && collapsed && (
                       <span className="absolute top-1.5 right-2 w-2.5 h-2.5 rounded-full bg-rose-500 ring-2 ring-[#0E1629]" />
+                    )}
+
+                    {/* Offline Alert Indicator (WhatsApp Disconnected) */}
+                    {item.statusDot === 'offline' && !collapsed && (
+                      <span className="ml-2 inline-flex items-center gap-1 bg-rose-500/20 text-rose-300 border border-rose-500/40 text-[10px] font-bold px-1.5 py-0.5 rounded-full">
+                        <span className="w-1.5 h-1.5 rounded-full bg-rose-400 animate-pulse" />
+                        Off
+                      </span>
+                    )}
+                    {item.statusDot === 'offline' && collapsed && (
+                      <span className="absolute top-1.5 right-2 w-2.5 h-2.5 rounded-full bg-rose-500 animate-pulse ring-2 ring-[#0E1629]" />
                     )}
                   </Link>
                 )
