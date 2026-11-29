@@ -13,7 +13,7 @@ import {
   Mail, FileText, Eye, Sparkles, Smartphone, QrCode, Download
 } from 'lucide-react'
 
-interface Institution {
+export interface Institution {
   id: string
   name: string
   slug: string | null
@@ -51,7 +51,7 @@ function Alert({ type, msg }: { type: 'success' | 'error'; msg: string }) {
 }
 
 // ── Password Section ──────────────────────────────────────────────────────────
-function PasswordSection() {
+export function PasswordSection() {
   const [pending, startTransition] = useTransition()
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; msg: string } | null>(null)
 
@@ -194,7 +194,7 @@ function TestSendPanel({ institutionId, instanceName }: { institutionId: string;
 }
 
 // ── WhatsApp Connection Section ──────────────────────────────────────────────
-function WhatsAppConnectionSection({
+export function WhatsAppConnectionSection({
   institution,
   initialConnected = false
 }: {
@@ -453,7 +453,7 @@ function PortalPreview({
 }
 
 // ── Institution Branding Section ──────────────────────────────────────────────
-function BrandingSection({ institution, siteUrl }: { institution: Institution; siteUrl: string }) {
+export function BrandingSection({ institution, siteUrl }: { institution: Institution; siteUrl: string }) {
   const [pending, startTransition] = useTransition()
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; msg: string } | null>(null)
   const [slug, setSlug] = useState(institution.slug || '')

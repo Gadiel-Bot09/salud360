@@ -1,48 +1,71 @@
 import { createClient } from '@/lib/supabase/server'
 import { createClient as createAdminClient } from '@supabase/supabase-js'
-import { SettingsClient } from './settings-client'
+import {
+  BrandingSection,
+  PasswordSection,
+  WhatsAppConnectionSection,
+} from './settings-client'
 import { headers } from 'next/headers'
-import { getResponseTemplates, createResponseTemplate, updateResponseTemplate, deleteResponseTemplate } from './template-actions'
-import { getAllInstitutionsMaintenance, togglePortalMaintenance, setAllInstitutionsMaintenance } from './actions'
+import {
+  getResponseTemplates,
+  createResponseTemplate,
+  updateResponseTemplate,
+  deleteResponseTemplate,
+} from './template-actions'
+import { getAllInstitutionsMaintenance } from './actions'
 import { TemplatesManager } from '@/components/admin/templates-manager'
 import { BranchesManager } from '@/components/admin/branches-manager'
 import { MaintenanceModeSection } from '@/components/admin/maintenance-mode-section'
 import { getBranches } from '@/app/admin/requests/branches-actions'
 import { SeasonalThemeManager } from '@/components/admin/seasonal-theme-manager'
 import { PortalAnnouncementManager } from '@/components/admin/portal-announcement-manager'
-import { Settings, FileText, Building2, Mail, CheckCircle2, XCircle, BarChart3, Wrench, Sparkles, FileCheck } from 'lucide-react'
+import { SettingsHub, type SettingsTabId } from '@/components/admin/settings-hub'
+import {
+  Settings,
+  FileText,
+  Building2,
+  Mail,
+  CheckCircle2,
+  XCircle,
+  BarChart3,
+  Sparkles,
+  FileCheck,
+} from 'lucide-react'
 
 export const dynamic = 'force-dynamic'
 
-export default async function SettingsPage() {
-  const supabase = await createClient()
+const VALID_TABS: SettingsTabId[] = ['branding', 'portal', 'operations', 'channels', 'maintenance', 'account']
 
+export default async function SettingsPage({
+  searchParams,
+}: {
+  searchParams?: { tab?: string }
+}) {
+  const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
 
   const { data: userProfile } = await supabase
     .from('users')
-    .select('role_id, institution_id, roles(name)')
+    .select('full_name, role_id, institution_id, roles(name)')
     .eq('id', user?.id ?? '')
     .single()
 
-  // Fetch institution using admin client to bypass RLS
   const supabaseAdmin = createAdminClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.SUPABASE_SERVICE_ROLE_KEY!
   )
 
-  let institution = null
+  let institution: any = null
   if (userProfile?.institution_id) {
     const { data } = await supabaseAdmin
       .from('institutions')
-      .select('id, name, slug, logo_url, colors, tagline, description, address, phone, contact_email, website, privacy_policy, evolution_connected, evolution_instance_name, codigo_prestador, settings_json')
+      .select('id, name, slug, logo_url, colors, tagline, description, address, phone, contact_email, website, privacy_policy, evolution_connected, evolution_instance_name, codigo_prestador, settings_json, portal_maintenance, maintenance_message')
       .eq('id', userProfile.institution_id)
       .single()
     institution = data
   }
 
   // ── Check REAL Evolution state at server render time ──────────────────────
-  // This ensures the page loads with the correct status without client-side guess
   let initialEvolutionConnected = institution?.evolution_connected ?? false
   if (institution?.evolution_instance_name && !initialEvolutionConnected) {
     try {
@@ -58,7 +81,6 @@ export default async function SettingsPage() {
           const state   = (evoData?.instance?.state ?? evoData?.state ?? '').toLowerCase()
           if (state === 'open') {
             initialEvolutionConnected = true
-            // Sync Supabase so subsequent loads are fast
             await supabaseAdmin
               .from('institutions')
               .update({ evolution_connected: true })
@@ -74,45 +96,37 @@ export default async function SettingsPage() {
   const proto = process.env.NODE_ENV === 'production' ? 'https' : 'http'
   const siteUrl = `${proto}://${host}`
 
-  const templates = await getResponseTemplates()
-  const branches  = await getBranches()
+  const roleName = (userProfile as any)?.roles?.name ?? 'Gestor'
+  const userName = (userProfile as any)?.full_name || null
+  const userEmail = user?.email ?? ''
+  const isSuper  = roleName === 'Super Admin'
 
-  // ── Maintenance data ────────────────────────────────────────────────────────
-  const roleName  = (userProfile as any)?.roles?.name ?? ''
-  const isSuper   = roleName === 'Super Admin'
-  // Super Admin: get all institutions. Regular admin: just their own institution
-  const allInstitutionsMaintenance = isSuper ? await getAllInstitutionsMaintenance() : []
-
-  // ── Email stats from email_logs table — Brevo Starter: 5,000/month ──────────
+  // Parallel server fetches
   const now = new Date()
   const monthStart = new Date(now.getFullYear(), now.getMonth(), 1)
   const todayStart = new Date()
   todayStart.setHours(0, 0, 0, 0)
 
-  // Monthly stats
-  const { data: monthStats } = await supabaseAdmin
-    .from('email_logs')
-    .select('status, template_name, sent_at')
-    .gte('sent_at', monthStart.toISOString())
+  const [templates, branches, allInstitutionsMaintenance, monthStatsRes, todayStatsRes] = await Promise.all([
+    getResponseTemplates(),
+    getBranches(),
+    isSuper ? getAllInstitutionsMaintenance() : Promise.resolve([]),
+    supabaseAdmin.from('email_logs').select('status, template_name, sent_at').gte('sent_at', monthStart.toISOString()),
+    supabaseAdmin.from('email_logs').select('status').gte('sent_at', todayStart.toISOString()),
+  ])
 
-  // Today stats (subset)
-  const { data: todayStats } = await supabaseAdmin
-    .from('email_logs')
-    .select('status')
-    .gte('sent_at', todayStart.toISOString())
+  const monthStats = monthStatsRes.data
+  const todayStats = todayStatsRes.data
 
-  const monthlyLimit   = 5000
-  const totalMonth     = monthStats?.length ?? 0
-  const sentMonth      = monthStats?.filter(e => e.status === 'sent').length ?? 0
-  const errorsMonth    = monthStats?.filter(e => e.status === 'error').length ?? 0
-  const totalToday     = todayStats?.length ?? 0
-  const remaining      = Math.max(0, monthlyLimit - totalMonth)
-  const usagePercent   = Math.round((totalMonth / monthlyLimit) * 100)
+  const monthlyLimit = 5000
+  const totalMonth   = monthStats?.length ?? 0
+  const sentMonth    = monthStats?.filter(e => e.status === 'sent').length ?? 0
+  const errorsMonth  = monthStats?.filter(e => e.status === 'error').length ?? 0
+  const totalToday   = todayStats?.length ?? 0
+  const remaining    = Math.max(0, monthlyLimit - totalMonth)
+  const usagePercent = Math.round((totalMonth / monthlyLimit) * 100)
+  const monthName    = now.toLocaleDateString('es-CO', { month: 'long', year: 'numeric' })
 
-  // Month name in Spanish
-  const monthName = now.toLocaleDateString('es-CO', { month: 'long', year: 'numeric' })
-
-  // Count by template type (monthly, sent only)
   const templateCounts: Record<string, number> = {}
   monthStats?.forEach(e => {
     if (e.status === 'sent') {
@@ -131,112 +145,149 @@ export default async function SettingsPage() {
     generic:              'Genérico',
   }
 
-  // Bar color based on usage
-  const barColor  = usagePercent >= 90 ? 'bg-red-500'    : usagePercent >= 70 ? 'bg-amber-500' : 'bg-teal-500'
-  const textColor = usagePercent >= 90 ? 'text-red-600'  : usagePercent >= 70 ? 'text-amber-600' : 'text-teal-600'
+  const barColor  = usagePercent >= 90 ? 'bg-red-500'   : usagePercent >= 70 ? 'bg-amber-500' : 'bg-teal-500'
+  const textColor = usagePercent >= 90 ? 'text-red-600' : usagePercent >= 70 ? 'text-amber-600' : 'text-teal-600'
 
+  const maintenanceActive = isSuper
+    ? allInstitutionsMaintenance.some((i: any) => i.portal_maintenance)
+    : Boolean(institution?.portal_maintenance)
 
-  return (
-    <div className="p-6 md:p-8 max-w-5xl mx-auto space-y-8">
-      {/* Header */}
-      <div>
-        <h1 className="text-2xl font-bold text-slate-800 flex items-center gap-2">
-          <Settings className="w-6 h-6 text-teal-600" /> Configuración
-        </h1>
-        <p className="text-slate-500 text-sm mt-1">Administre su institución, acceso y plantillas de respuesta.</p>
-      </div>
+  const requestedTab = searchParams?.tab as SettingsTabId | undefined
+  const initialTab: SettingsTabId = requestedTab && VALID_TABS.includes(requestedTab)
+    ? requestedTab
+    : (institution ? 'branding' : 'account')
 
-      {/* Section: General Settings */}
-      <div>
-        <h2 className="text-sm font-bold text-slate-500 uppercase tracking-wider mb-4 flex items-center gap-2">
-          <Settings className="w-4 h-4" /> Configuración General
-        </h2>
-        <SettingsClient
-          userEmail={user?.email ?? ''}
-          userRole={(userProfile as any)?.roles?.name ?? 'Gestor'}
-          institution={institution}
-          siteUrl={siteUrl}
-          initialEvolutionConnected={initialEvolutionConnected}
-        />
-      </div>
+  // ── 6 Organized Category Slots ──────────────────────────────────────────────
+  const brandingSlot = institution ? (
+    <BrandingSection institution={institution} siteUrl={siteUrl} />
+  ) : (
+    <section className="bg-white rounded-2xl border border-slate-200 shadow-sm p-10 text-center">
+      <Building2 className="h-12 w-12 text-slate-300 mx-auto mb-3" />
+      <h3 className="font-semibold text-slate-700 text-base">Sin Institución Asignada</h3>
+      <p className="text-slate-400 text-sm mt-1 max-w-md mx-auto">
+        Tu perfil de Super Admin opera a nivel global. Para configurar la identidad visual de una clínica específica, ingresa al módulo de <strong>Instituciones</strong>.
+      </p>
+    </section>
+  )
 
-      {/* Section: Seasonal Themes (Halloween & Christmas) */}
-      {institution && (
-        <>
-          <div className="border-t border-slate-200" />
+  const portalSlot = institution ? (
+    <>
+      {/* Anuncio de documentos en el Portal */}
+      <section className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+        <div className="flex items-center gap-3 px-6 py-4 border-b border-slate-100 bg-slate-50">
+          <FileCheck className="w-5 h-5 text-teal-600" />
           <div>
-            <h2 className="text-sm font-bold text-slate-500 uppercase tracking-wider mb-1 flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-amber-500" /> Temas de Temporada (Halloween &amp; Navidad)
-            </h2>
-            <p className="text-xs text-slate-400 mb-4">
-              Activa o programa decoraciones sutiles y amigables en el panel administrativo para las festividades del año.
+            <h3 className="font-semibold text-slate-800">Anuncio de Documentos en el Portal de Pacientes</h3>
+            <p className="text-xs text-slate-500">
+              Configura el aviso superior y la ventana modal con los documentos requeridos antes de radicar.
             </p>
-            <SeasonalThemeManager
-              institutionId={institution.id}
-              initialSetting={(institution as any)?.settings_json?.seasonal_theme || 'auto'}
-            />
           </div>
+        </div>
+        <div className="p-6">
+          <PortalAnnouncementManager
+            institutionId={institution.id}
+            initialData={institution?.settings_json?.portal_announcement}
+            primaryColor={institution.colors?.primary || '#0f766e'}
+            secondaryColor={institution.colors?.secondary || '#134e4a'}
+            institutionSlug={institution.slug}
+          />
+        </div>
+      </section>
 
-          <div className="border-t border-slate-200" />
+      {/* Temas de Temporada */}
+      <section className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+        <div className="flex items-center gap-3 px-6 py-4 border-b border-slate-100 bg-slate-50">
+          <Sparkles className="w-5 h-5 text-amber-500" />
           <div>
-            <h2 className="text-sm font-bold text-slate-500 uppercase tracking-wider mb-1 flex items-center gap-2">
-              <FileCheck className="w-4 h-4 text-teal-600" /> Anuncio en el Portal de Pacientes
-            </h2>
-            <p className="text-xs text-slate-400 mb-4">
-              Configura los documentos requeridos y el mensaje de aviso que verán los pacientes en la cabecera del portal antes de radicar.
+            <h3 className="font-semibold text-slate-800">Temas de Temporada (Halloween &amp; Navidad)</h3>
+            <p className="text-xs text-slate-500">
+              Activa o programa decoraciones sutiles en el panel administrativo durante las festividades del año.
             </p>
-            <PortalAnnouncementManager
-              institutionId={institution.id}
-              initialData={(institution as any)?.settings_json?.portal_announcement}
-              primaryColor={institution.colors?.primary || '#0f766e'}
-              secondaryColor={institution.colors?.secondary || '#134e4a'}
-              institutionSlug={institution.slug}
-            />
           </div>
-        </>
-      )}
+        </div>
+        <div className="p-6">
+          <SeasonalThemeManager
+            institutionId={institution.id}
+            initialSetting={institution?.settings_json?.seasonal_theme || 'auto'}
+          />
+        </div>
+      </section>
+    </>
+  ) : null
 
-      {/* Divider */}
-      <div className="border-t border-slate-200" />
-
-      {/* Section: Sedes / Sucursales */}
-      <div>
-        <h2 className="text-sm font-bold text-slate-500 uppercase tracking-wider mb-1 flex items-center gap-2">
-          <Building2 className="w-4 h-4" /> Sedes / Sucursales
-        </h2>
-        <p className="text-xs text-slate-400 mb-4">Registra las sedes o sucursales de tu institución para indicarlas en la asignación de citas.</p>
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
+  const operationsSlot = (
+    <>
+      {/* Sedes / Sucursales */}
+      <section className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+        <div className="flex items-center gap-3 px-6 py-4 border-b border-slate-100 bg-slate-50">
+          <Building2 className="w-5 h-5 text-teal-600" />
+          <div>
+            <h3 className="font-semibold text-slate-800">Sedes / Sucursales</h3>
+            <p className="text-xs text-slate-500">
+              Registra las sedes físicas de tu institución para seleccionarlas al asignar citas médicas.
+            </p>
+          </div>
+        </div>
+        <div className="p-6">
           <BranchesManager initialBranches={branches} />
         </div>
-      </div>
+      </section>
 
-      {/* Divider */}
-      <div className="border-t border-slate-200" />
+      {/* Plantillas de Respuesta */}
+      <section className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+        <div className="flex items-center gap-3 px-6 py-4 border-b border-slate-100 bg-slate-50">
+          <FileText className="w-5 h-5 text-teal-600" />
+          <div>
+            <h3 className="font-semibold text-slate-800">Plantillas de Respuesta Rápida</h3>
+            <p className="text-xs text-slate-500">
+              Crea textos predefinidos con variables automáticas para agilizar la respuesta a los pacientes.
+            </p>
+          </div>
+        </div>
+        <div className="p-6">
+          <TemplatesManager
+            templates={templates}
+            onCreate={createResponseTemplate}
+            onUpdate={updateResponseTemplate}
+            onDelete={deleteResponseTemplate}
+          />
+        </div>
+      </section>
+    </>
+  )
 
-      {/* Section: Email Monitor */}
-      <div>
-        <h2 className="text-sm font-bold text-slate-500 uppercase tracking-wider mb-1 flex items-center gap-2">
-          <Mail className="w-4 h-4" /> Monitor de Correos — Brevo Starter
-        </h2>
-        <p className="text-xs text-slate-400 mb-4">
-          Consumo mensual de correos — Plan Starter Brevo · <span className="capitalize font-medium text-slate-500">{monthName}</span> · Límite: 5,000 correos/mes.
-        </p>
+  const channelsSlot = (
+    <>
+      {/* Conexión WhatsApp */}
+      {institution && (
+        <WhatsAppConnectionSection
+          institution={institution}
+          initialConnected={initialEvolutionConnected}
+        />
+      )}
 
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-6">
+      {/* Monitor de Correos — Brevo Starter */}
+      <section className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+        <div className="flex items-center gap-3 px-6 py-4 border-b border-slate-100 bg-slate-50">
+          <Mail className="w-5 h-5 text-teal-600" />
+          <div>
+            <h3 className="font-semibold text-slate-800">Monitor de Correos — Brevo Starter</h3>
+            <p className="text-xs text-slate-500">
+              Consumo mensual · <span className="capitalize font-medium text-slate-600">{monthName}</span> · Límite: 5,000 correos/mes.
+            </p>
+          </div>
+        </div>
 
-          {/* Top stats row */}
-          <div className="grid grid-cols-4 gap-4">
-            {/* Enviados este mes */}
+        <div className="p-6 space-y-6">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
             <div className="bg-slate-50 rounded-xl p-4 text-center border border-slate-100">
               <p className="text-3xl font-black text-slate-800">{sentMonth}</p>
               <p className="text-xs text-slate-500 mt-1 font-medium">Enviados este mes</p>
             </div>
-            {/* Hoy */}
             <div className="bg-blue-50 rounded-xl p-4 text-center border border-blue-100">
               <p className="text-3xl font-black text-blue-700">{totalToday}</p>
               <p className="text-xs text-blue-600 mt-1 font-medium">Enviados hoy</p>
             </div>
-            {/* Exitosos */}
             <div className="bg-teal-50 rounded-xl p-4 text-center border border-teal-100">
               <div className="flex items-center justify-center gap-1.5 mb-1">
                 <CheckCircle2 className="w-4 h-4 text-teal-600" />
@@ -244,7 +295,6 @@ export default async function SettingsPage() {
               </div>
               <p className="text-xs text-teal-600 font-medium">Exitosos mes</p>
             </div>
-            {/* Errores */}
             <div className={`rounded-xl p-4 text-center border ${errorsMonth > 0 ? 'bg-red-50 border-red-100' : 'bg-slate-50 border-slate-100'}`}>
               <div className="flex items-center justify-center gap-1.5 mb-1">
                 <XCircle className={`w-4 h-4 ${errorsMonth > 0 ? 'text-red-500' : 'text-slate-400'}`} />
@@ -254,7 +304,6 @@ export default async function SettingsPage() {
             </div>
           </div>
 
-          {/* Monthly usage bar */}
           <div className="space-y-2">
             <div className="flex justify-between items-center">
               <p className="text-sm font-semibold text-slate-700">Uso del límite mensual</p>
@@ -278,7 +327,6 @@ export default async function SettingsPage() {
             )}
           </div>
 
-          {/* Breakdown by type */}
           {Object.keys(templateCounts).length > 0 && (
             <div className="space-y-2">
               <div className="flex items-center gap-2 mb-3">
@@ -311,46 +359,82 @@ export default async function SettingsPage() {
             </div>
           )}
         </div>
-      </div>
+      </section>
+    </>
+  )
 
-      {/* Divider */}
-      <div className="border-t border-slate-200" />
+  const maintenanceSlot = (
+    <MaintenanceModeSection
+      isSuper={isSuper}
+      institution={institution ? {
+        id: institution.id,
+        name: institution.name,
+        portal_maintenance: institution.portal_maintenance ?? false,
+        maintenance_message: institution.maintenance_message ?? null,
+      } : null}
+      allInstitutions={allInstitutionsMaintenance.map((i: any) => ({
+        id: i.id,
+        name: i.name,
+        slug: i.slug,
+        portal_maintenance: i.portal_maintenance ?? false,
+        maintenance_message: i.maintenance_message ?? null,
+      }))}
+    />
+  )
 
-      {/* Section: Maintenance Mode — client component with feedback */}
-      <MaintenanceModeSection
-        isSuper={isSuper}
-        institution={institution ? {
-          id: institution.id,
-          name: institution.name,
-          portal_maintenance: (institution as any).portal_maintenance ?? false,
-          maintenance_message: (institution as any).maintenance_message ?? null,
-        } : null}
-        allInstitutions={allInstitutionsMaintenance.map((i: any) => ({
-          id: i.id,
-          name: i.name,
-          slug: i.slug,
-          portal_maintenance: i.portal_maintenance ?? false,
-          maintenance_message: i.maintenance_message ?? null,
-        }))}
-      />
+  const accountSlot = (
+    <>
+      <section className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 flex items-center gap-5">
+        <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-teal-500 to-emerald-700 flex items-center justify-center text-white text-xl font-bold shrink-0 shadow-md shadow-teal-600/20">
+          {(userName || userEmail || 'U').charAt(0).toUpperCase()}
+        </div>
+        <div className="min-w-0">
+          {userName && <p className="font-bold text-slate-800 text-base truncate">{userName}</p>}
+          <p className="text-sm text-slate-500 truncate">{userEmail}</p>
+          <span className={`inline-block mt-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold ${isSuper ? 'bg-indigo-100 text-indigo-700' : 'bg-teal-100 text-teal-700'}`}>
+            {roleName}
+          </span>
+        </div>
+      </section>
+      <PasswordSection />
+    </>
+  )
 
-      {/* Divider */}
-      <div className="border-t border-slate-200" />
-
-      {/* Section: Response Templates */}
-      <div>
-        <h2 className="text-sm font-bold text-slate-500 uppercase tracking-wider mb-4 flex items-center gap-2">
-          <FileText className="w-4 h-4" /> Plantillas de Respuesta
-        </h2>
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
-          <TemplatesManager
-            templates={templates}
-            onCreate={createResponseTemplate}
-            onUpdate={updateResponseTemplate}
-            onDelete={deleteResponseTemplate}
-          />
+  return (
+    <div className="p-6 md:p-8 max-w-[1400px] mx-auto space-y-6">
+      {/* Single Clean Page Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-center gap-3">
+          <div className="w-12 h-12 bg-gradient-to-br from-teal-600 to-teal-800 rounded-2xl flex items-center justify-center shadow-lg shadow-teal-600/25">
+            <Settings className="w-6 h-6 text-white" />
+          </div>
+          <div>
+            <h1 className="text-2xl md:text-3xl font-bold text-slate-800 tracking-tight">Configuración</h1>
+            <p className="text-slate-500 text-sm mt-0.5">
+              Centro de control organizado para tu institución, portal, canales y seguridad.
+            </p>
+          </div>
         </div>
       </div>
+
+      {/* Modular 2-Column Settings Hub */}
+      <SettingsHub
+        initialTab={initialTab}
+        hasInstitution={Boolean(institution)}
+        whatsappConnected={initialEvolutionConnected}
+        emailUsagePercent={usagePercent}
+        maintenanceActive={maintenanceActive}
+        branchesCount={branches.length}
+        templatesCount={templates.length}
+        slots={{
+          branding:    brandingSlot,
+          portal:      portalSlot,
+          operations:  operationsSlot,
+          channels:    channelsSlot,
+          maintenance: maintenanceSlot,
+          account:     accountSlot,
+        }}
+      />
     </div>
   )
 }
