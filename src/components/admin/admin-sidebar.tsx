@@ -21,6 +21,7 @@ import {
   PanelLeftOpen,
 } from 'lucide-react'
 import { UserMenu } from '@/components/admin/user-menu'
+import { SidebarChristmasDecor, SantaHatIcon } from '@/components/admin/sidebar-christmas-decor'
 import type { ActiveSeasonalTheme } from '@/lib/seasonal-theme'
 
 export interface SidebarPermissions {
@@ -214,20 +215,29 @@ export function AdminSidebar({
     return pathname === href || pathname.startsWith(href + '/')
   }
 
+  const isChristmas = seasonalTheme === 'christmas'
+
   return (
     <aside
-      className={`relative flex-shrink-0 flex flex-col h-screen select-none bg-gradient-to-b from-[#090F1D] via-[#0E1629] to-[#090F1D] text-slate-300 border-r border-slate-800/80 transition-all duration-200 ease-in-out ${
-        collapsed ? 'w-[74px]' : 'w-[258px]'
-      }`}
+      className={`relative flex-shrink-0 flex flex-col h-screen select-none text-slate-300 border-r transition-all duration-200 ease-in-out ${
+        isChristmas
+          ? 'bg-gradient-to-b from-[#071620] via-[#0B1E29] to-[#08131D] border-emerald-900/60'
+          : 'bg-gradient-to-b from-[#090F1D] via-[#0E1629] to-[#090F1D] border-slate-800/80'
+      } ${collapsed ? 'w-[74px]' : 'w-[258px]'}`}
     >
       {/* Subtle Ambient Top Glow */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute top-0 inset-x-0 h-32 bg-gradient-to-b from-teal-500/[0.08] to-transparent"
+        className={`pointer-events-none absolute top-0 inset-x-0 h-32 bg-gradient-to-b ${
+          isChristmas ? 'from-emerald-500/[0.12] to-transparent' : 'from-teal-500/[0.08] to-transparent'
+        }`}
       />
 
+      {/* Christmas & End-of-Year Festive Sidebar Atmosphere (Snowflakes, Stars, Fairy Lights) */}
+      {isChristmas && <SidebarChristmasDecor collapsed={collapsed} />}
+
       {/* Brand Header */}
-      <div className={`relative z-10 flex items-center ${collapsed ? 'justify-center px-2' : 'justify-between px-4'} pt-5 pb-3`}>
+      <div className={`relative z-10 flex items-center ${collapsed ? 'justify-center px-2' : 'justify-between px-4'} ${isChristmas ? 'pt-6' : 'pt-5'} pb-3`}>
         {!collapsed ? (
           <div className="flex items-center gap-2 min-w-0">
             <div className="relative flex items-center shrink-0">
@@ -240,12 +250,12 @@ export function AdminSidebar({
                   🎃
                 </span>
               )}
-              {seasonalTheme === 'christmas' && (
+              {isChristmas && (
                 <span
-                  title="¡Modo Navideño Activo!"
-                  className="absolute -top-3 left-[92px] text-sm select-none filter drop-shadow transition-transform hover:scale-125"
+                  title="¡Felices Fiestas y Próspero Año Nuevo!"
+                  className="absolute -top-3.5 -left-1.5 -rotate-12 filter drop-shadow-[0_2px_4px_rgba(0,0,0,0.5)] transition-transform hover:scale-110"
                 >
-                  🎅
+                  <SantaHatIcon className="w-6 h-6" />
                 </span>
               )}
             </div>
@@ -254,18 +264,18 @@ export function AdminSidebar({
                 🎃
               </span>
             )}
-            {seasonalTheme === 'christmas' && (
-              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 shrink-0">
-                🎄
-              </span>
-            )}
           </div>
         ) : (
           <Link
             href="/admin/dashboard"
-            title="Salud360"
-            className="w-10 h-10 rounded-xl bg-teal-500/15 border border-teal-500/30 flex items-center justify-center text-teal-400 font-black text-base shadow-inner hover:bg-teal-500/25 transition-colors"
+            title={isChristmas ? 'Salud360 · ¡Felices Fiestas!' : 'Salud360'}
+            className="relative w-10 h-10 rounded-xl bg-teal-500/15 border border-teal-500/30 flex items-center justify-center text-teal-400 font-black text-base shadow-inner hover:bg-teal-500/25 transition-colors"
           >
+            {isChristmas && (
+              <span className="absolute -top-3 -left-1 -rotate-12 pointer-events-none">
+                <SantaHatIcon className="w-5 h-5" />
+              </span>
+            )}
             S+
           </Link>
         )}
@@ -282,15 +292,23 @@ export function AdminSidebar({
         </button>
       </div>
 
-      {/* Institutional Context Pill */}
+      {/* Institutional Context Pill + Subtle Christmas Season Badge */}
       {!collapsed && (
-        <div className="relative z-10 px-4 pb-3">
+        <div className="relative z-10 px-4 pb-3 space-y-1.5">
           <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-white/[0.04] border border-white/[0.06]">
             <span className="w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.8)] shrink-0" />
             <span className="text-[11px] font-medium text-slate-300 truncate" title={institutionName || 'Red Global Salud360'}>
               {isSuperAdmin ? 'Vista Global · Todas las IPS' : institutionName || 'Institución Activa'}
             </span>
           </div>
+          {isChristmas && (
+            <div className="flex items-center justify-between px-2.5 py-1 rounded-lg bg-gradient-to-r from-emerald-500/15 via-amber-400/10 to-rose-500/15 border border-amber-400/25">
+              <span className="text-[10px] font-bold tracking-wide text-amber-200 flex items-center gap-1.5">
+                <span>🎄</span> Felices Fiestas
+              </span>
+              <span className="text-[10px] font-semibold text-sky-200/80">❄ Fin de Año</span>
+            </div>
+          )}
         </div>
       )}
 

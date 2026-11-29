@@ -57,10 +57,21 @@ export default async function DashboardPage() {
                 isHalloween
                     ? 'bg-gradient-to-r from-orange-50/60 via-white to-amber-50/40 border-orange-200/80'
                     : isChristmas
-                    ? 'bg-gradient-to-r from-emerald-50/60 via-white to-red-50/30 border-emerald-200/80'
+                    ? 'bg-gradient-to-r from-emerald-50/70 via-white to-amber-50/50 border-emerald-200/90'
                     : 'bg-white border-slate-200/80'
             }`}>
-                <div>
+                {/* Decorative Festive Accents for Christmas (non-intrusive) */}
+                {isChristmas && (
+                    <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden select-none">
+                        <span className="animate-twinkle absolute top-3 right-[34%] text-amber-400/70 text-sm" style={{ '--twinkle-duration': '3.4s', '--twinkle-delay': '0.2s' } as React.CSSProperties}>✦</span>
+                        <span className="animate-twinkle absolute bottom-3 right-[42%] text-emerald-400/50 text-xs" style={{ '--twinkle-duration': '4.2s', '--twinkle-delay': '1.1s' } as React.CSSProperties}>❄</span>
+                        <span className="animate-twinkle absolute top-4 right-[20%] text-sky-400/45 text-base" style={{ '--twinkle-duration': '3.9s', '--twinkle-delay': '0.8s' } as React.CSSProperties}>❄</span>
+                        <span className="animate-twinkle absolute top-2 left-[46%] text-amber-400/60 text-xs" style={{ '--twinkle-duration': '3.1s', '--twinkle-delay': '1.6s' } as React.CSSProperties}>✦</span>
+                        <div className="absolute -right-8 -top-8 w-36 h-36 rounded-full bg-amber-300/15 blur-2xl" />
+                        <div className="absolute -left-8 -bottom-8 w-36 h-36 rounded-full bg-emerald-400/10 blur-2xl" />
+                    </div>
+                )}
+                <div className="relative z-10">
                     <div className={`inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold mb-2 ${
                         isHalloween
                             ? 'bg-orange-500/15 text-orange-700 border border-orange-500/30'

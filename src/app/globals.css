@@ -27,6 +27,70 @@
   }
 }
 
+/* ── Subtle Christmas & End-of-Year Animations (GPU-only, non-intrusive) ── */
+@keyframes salud360-snowfall {
+  0% {
+    transform: translate3d(0, -12%, 0) rotate(0deg);
+    opacity: 0;
+  }
+  12% {
+    opacity: var(--snow-opacity, 0.28);
+  }
+  50% {
+    transform: translate3d(var(--snow-sway, 10px), 50vh, 0) rotate(180deg);
+    opacity: var(--snow-opacity, 0.28);
+  }
+  88% {
+    opacity: var(--snow-opacity, 0.22);
+  }
+  100% {
+    transform: translate3d(calc(var(--snow-sway, 10px) * -0.6), 104vh, 0) rotate(360deg);
+    opacity: 0;
+  }
+}
+
+@keyframes salud360-twinkle {
+  0%, 100% {
+    opacity: 0.22;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 0.85;
+    transform: scale(1.12);
+  }
+}
+
+@keyframes salud360-bulb-glow {
+  0%, 100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.animate-snowfall {
+  animation: salud360-snowfall var(--snow-duration, 14s) linear var(--snow-delay, 0s) infinite;
+  will-change: transform, opacity;
+}
+
+.animate-twinkle {
+  animation: salud360-twinkle var(--twinkle-duration, 3.6s) ease-in-out var(--twinkle-delay, 0s) infinite;
+  will-change: transform, opacity;
+}
+
+.animate-bulb-glow {
+  animation: salud360-bulb-glow var(--bulb-duration, 2.8s) ease-in-out var(--bulb-delay, 0s) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-snowfall,
+  .animate-twinkle,
+  .animate-bulb-glow {
+    animation: none !important;
+  }
+}
+
 
 
 @layer base {
