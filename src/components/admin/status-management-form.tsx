@@ -1,12 +1,23 @@
 'use client'
 
-import { useState, useRef, useTransition } from 'react'
+import { useState, useRef } from 'react'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Send, FileText, CalendarPlus, ChevronDown, ChevronUp, Loader2, CheckCircle2 } from 'lucide-react'
+import {
+  Send,
+  FileText,
+  CalendarPlus,
+  ChevronDown,
+  ChevronUp,
+  Loader2,
+  CheckCircle2,
+  Upload,
+  X,
+  Sparkles,
+} from 'lucide-react'
 import type { ResponseTemplate } from '@/app/admin/settings/template-actions'
 import { CatalogManager } from './catalog-manager'
 import type { Doctor, Specialty } from '@/app/admin/requests/catalog-actions'
@@ -16,6 +27,7 @@ interface Props {
   action: (fd: FormData) => void
   templates: ResponseTemplate[]
   currentStatus: string
+  defaultService?: string | null
   requestData: {
     patientName: string
     radicado: string
@@ -27,35 +39,69 @@ interface Props {
   branches: Branch[]
 }
 
-export function StatusManagementForm({ action, templates, currentStatus, requestData, doctors, specialties, branches }: Props) {
-  const [comment, setComment]         = useState('')
-  const [showAppt, setShowAppt]       = useState(false)
-  const [apptDate, setApptDate]       = useState('')
-  const [apptTime, setApptTime]       = useState('')
-  const [apptDoctor, setApptDoctor]   = useState('')
-  const [apptSpecialty, setApptSpec]  = useState('')
-  const [apptBranch, setApptBranch]               = useState('')  // nombre de la sede
-  const [apptBranchAddress, setApptBranchAddress] = useState('')  // dirección de la sede
-  const [apptBranchId, setApptBranchId]           = useState('')  // id para el select
-  const [done, setDone]               = useState(false)
-  const [isLoading, setIsLoading]     = useState(false)
-  const [isTakingLong, setIsTakingLong] = useState(false)
-  const textareaRef = useRef<HTMLTextAreaElement>(null)
-  const formRef     = useRef<HTMLFormElement>(null)
+export function StatusManagementForm({
+  action,
+  templates,
+  currentStatus,
+  defaultService,
+  requestData,
+  doctors,
+  specialties,
+  branches,
+}: Props) {
+  // Match initial specialty automatically if the requested service matches a configured specialty
+  const matchedSpecialty = defaultService
+    ? specialties.find(s => s.name.trim().toLowerCase() === defaultService.trim().toLowerCase())?.name || ''
+    : ''
+
+  const [status, setStatus]                       = useState(currentStatus)
+  const [autoSwitched, setAutoSwitched]           = useState(false)
+  const [comment, setComment]                     = useState('')
+  const [showAppt, setShowAppt]                   = useState(false)
+  const [apptDate, setApptDate]                   = useState('')
+  const [apptTime, setApptTime]                   = useState('')
+  const [apptDoctor, setApptDoctor]               = useState('')
+  const [apptSpecialty, setApptSpec]              = useState(matchedSpecialty)
+  const [apptBranch, setApptBranch]               = useState('')
+  const [apptBranchAddress, setApptBranchAddress] = useState('')
+  const [apptBranchId, setApptBranchId]           = useState('')
+  const [selectedFiles, setSelectedFiles]         = useState<File[]>([])
+  const [done, setDone]                           = useState(false)
+  const [isLoading, setIsLoading]                 = useState(false)
+  const [isTakingLong, setIsTakingLong]           = useState(false)
+  const textareaRef  = useRef<HTMLTextAreaElement>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
+  const formRef      = useRef<HTMLFormElement>(null)
 
   const hasAppointment = !!(apptDate && apptTime)
 
-  // Reemplaza un placeholder en el texto si ya fue cargada una plantilla
-  // Usa split/join para evitar problemas de escapado con {{ }} en regex
+  const maybeAutoSwitchToResponded = () => {
+    if (status === 'received') {
+      setStatus('responded')
+      setAutoSwitched(true)
+    }
+  }
+
   const liveReplace = (placeholder: string, value: string) => {
     if (!value || value === 'none') return
     setComment(prev => prev.split(placeholder).join(value))
   }
 
-  const handleDateChange   = (val: string) => { setApptDate(val);    liveReplace('{{fecha_cita}}',     val) }
-  const handleTimeChange   = (val: string) => { setApptTime(val);    liveReplace('{{hora_cita}}',      val) }
-  const handleDoctorChange = (val: string) => { setApptDoctor(val);  liveReplace('{{doctor}}',         val) }
-  const handleSpecChange   = (val: string) => { setApptSpec(val);    liveReplace('{{especialidad}}',   val) }
+  const handleDateChange = (val: string) => {
+    setApptDate(val)
+    liveReplace('{{fecha_cita}}', val)
+    if (val && apptTime) maybeAutoSwitchToResponded()
+  }
+
+  const handleTimeChange = (val: string) => {
+    setApptTime(val)
+    liveReplace('{{hora_cita}}', val)
+    if (apptDate && val) maybeAutoSwitchToResponded()
+  }
+
+  const handleDoctorChange = (val: string) => { setApptDoctor(val); liveReplace('{{doctor}}', val) }
+  const handleSpecChange   = (val: string) => { setApptSpec(val);   liveReplace('{{especialidad}}', val) }
+
   const handleBranchChange = (val: string) => {
     setApptBranchId(val)
     if (val === 'none' || !val) {
@@ -63,13 +109,12 @@ export function StatusManagementForm({ action, templates, currentStatus, request
       setApptBranchAddress('')
       return
     }
-    // Buscar por ID (único, sin riesgo de mismatch por nombre)
     const branch = branches.find(b => b.id === val)
     const name   = branch?.name    || ''
     const addr   = branch?.address || ''
     setApptBranch(name)
     setApptBranchAddress(addr)
-    if (name) liveReplace('{{sede}}',          name)
+    if (name) liveReplace('{{sede}}', name)
     if (addr) liveReplace('{{direccion_sede}}', addr)
   }
 
@@ -82,18 +127,32 @@ export function StatusManagementForm({ action, templates, currentStatus, request
     body = body.replace(/{{hora_cita}}/g,    apptTime      || '{{hora_cita}}')
     body = body.replace(/{{doctor}}/g,       apptDoctor    || '{{doctor}}')
     body = body.replace(/{{especialidad}}/g, apptSpecialty || '{{especialidad}}')
-    body = body.replace(/{{sede}}/g,            (apptBranch && apptBranch !== 'none') ? apptBranch        : '{{sede}}')
-    body = body.replace(/{{direccion_sede}}/g,   apptBranchAddress                     ? apptBranchAddress : '{{direccion_sede}}')
+    body = body.replace(/{{sede}}/g,          (apptBranch && apptBranch !== 'none') ? apptBranch : '{{sede}}')
+    body = body.replace(/{{direccion_sede}}/g, apptBranchAddress ? apptBranchAddress : '{{direccion_sede}}')
     setComment(body)
+    maybeAutoSwitchToResponded()
     textareaRef.current?.focus()
+  }
+
+  const handleFilesSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || [])
+    if (files.length > 0) {
+      setSelectedFiles(prev => [...prev, ...files])
+    }
+    if (fileInputRef.current) fileInputRef.current.value = ''
+  }
+
+  const removeFile = (index: number) => {
+    setSelectedFiles(prev => prev.filter((_, i) => i !== index))
   }
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault()
-    if (isLoading) return // prevent double submission
-    
-    const fd = new FormData(e.currentTarget)
-    // Inject appointment fields (managed via state, not direct inputs)
+    if (isLoading) return
+
+    const fd = new FormData()
+    fd.set('status',              status)
+    fd.set('comment',             comment)
     fd.set('appt_date',           apptDate)
     fd.set('appt_time',           apptTime)
     fd.set('appt_doctor',         apptDoctor === 'none' ? '' : apptDoctor)
@@ -101,15 +160,20 @@ export function StatusManagementForm({ action, templates, currentStatus, request
     fd.set('appt_branch_name',    apptBranch)
     fd.set('appt_branch_address', apptBranchAddress)
 
+    for (const file of selectedFiles) {
+      fd.append('attachments', file)
+    }
+
     setIsLoading(true)
     setIsTakingLong(false)
-    
-    // Si tarda más de 2 segundos, mostrar mensaje de que está tardando
+
     const longTimer = setTimeout(() => setIsTakingLong(true), 2000)
 
     try {
       await (action as (fd: FormData) => Promise<void>)(fd)
       setDone(true)
+      setSelectedFiles([])
+      setAutoSwitched(false)
       setTimeout(() => setDone(false), 3000)
     } finally {
       clearTimeout(longTimer)
@@ -132,13 +196,26 @@ export function StatusManagementForm({ action, templates, currentStatus, request
   }
 
   return (
-    <form ref={formRef} onSubmit={handleSubmit} className="space-y-5">
-
+    <form ref={formRef} onSubmit={handleSubmit} className="space-y-4">
       {/* Status selector */}
-      <div className="space-y-2">
-        <Label className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Nuevo Estado</Label>
-        <Select name="status" defaultValue={currentStatus}>
-          <SelectTrigger className="border-slate-200">
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <Label className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Nuevo Estado</Label>
+          {autoSwitched && (
+            <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-teal-700 bg-teal-50 border border-teal-200 px-2 py-0.5 rounded-full">
+              <Sparkles className="w-2.5 h-2.5" /> Auto: Respondida
+            </span>
+          )}
+        </div>
+        <Select
+          name="status"
+          value={status}
+          onValueChange={val => {
+            setStatus(val)
+            setAutoSwitched(false)
+          }}
+        >
+          <SelectTrigger className="border-slate-200 bg-white">
             <SelectValue placeholder="Seleccione..." />
           </SelectTrigger>
           <SelectContent>
@@ -151,11 +228,15 @@ export function StatusManagementForm({ action, templates, currentStatus, request
         </Select>
       </div>
 
-      {/* ── 1. Appointment toggle (PRIMERO) ─────────────────────────────── */}
+      {/* ── 1. Appointment toggle ─────────────────────────────────────────── */}
       <button
         type="button"
         onClick={() => setShowAppt(!showAppt)}
-        className={`w-full flex items-center justify-between px-4 py-3 rounded-xl border text-sm font-semibold transition-colors ${showAppt ? 'bg-teal-700 text-white border-teal-700' : 'bg-teal-50 text-teal-700 border-teal-200 hover:bg-teal-100'}`}
+        className={`w-full flex items-center justify-between px-4 py-2.5 rounded-xl border text-sm font-semibold transition-colors ${
+          showAppt
+            ? 'bg-teal-700 text-white border-teal-700 shadow-sm'
+            : 'bg-teal-50 text-teal-700 border-teal-200 hover:bg-teal-100'
+        }`}
       >
         <span className="flex items-center gap-2">
           <CalendarPlus className="w-4 h-4" />
@@ -170,9 +251,9 @@ export function StatusManagementForm({ action, templates, currentStatus, request
       </button>
 
       {showAppt && (
-        <div className="bg-teal-50 border border-teal-200 rounded-xl p-4 space-y-3 animate-in fade-in slide-in-from-top-2 duration-200">
-          <p className="text-xs text-teal-600 font-semibold uppercase tracking-wider">
-            📅 Detalles de la Cita — se enviará correo de confirmación al paciente
+        <div className="bg-teal-50/80 border border-teal-200 rounded-xl p-4 space-y-3 animate-in fade-in slide-in-from-top-2 duration-200">
+          <p className="text-[11px] text-teal-700 font-bold uppercase tracking-wider">
+            📅 Detalles de la Cita — se enviará confirmación automática
           </p>
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1">
@@ -226,7 +307,6 @@ export function StatusManagementForm({ action, templates, currentStatus, request
               </SelectContent>
             </Select>
           </div>
-          {/* Sede selector — solo si hay sedes configuradas */}
           {branches.length > 0 && (
             <div className="space-y-1">
               <Label className="text-xs font-semibold text-slate-600">Sede / Sucursal</Label>
@@ -246,16 +326,16 @@ export function StatusManagementForm({ action, templates, currentStatus, request
             </div>
           )}
           {apptDate && (
-            <p className="text-xs text-teal-600 flex items-center gap-1.5">
-              ⏰ Se enviarán recordatorios automáticos 24h y 2h antes vía cron-job.org
+            <p className="text-[11px] text-teal-700 flex items-center gap-1.5">
+              ⏰ Se programarán recordatorios automáticos 24h y 2h antes de la cita.
             </p>
           )}
         </div>
       )}
 
-      {/* ── 2. Template picker (DESPUÉS de la cita) ─────────────────────── */}
+      {/* ── 2. Template picker ────────────────────────────────────────────── */}
       {templates.length > 0 && (
-        <div className="space-y-2">
+        <div className="space-y-1.5">
           <Label className="text-xs font-semibold text-slate-500 uppercase tracking-wider flex items-center gap-1">
             <FileText className="w-3.5 h-3.5" /> Plantilla de Respuesta
           </Label>
@@ -266,55 +346,96 @@ export function StatusManagementForm({ action, templates, currentStatus, request
               e.target.value = ''
             }}
             defaultValue=""
-            className="w-full rounded-md border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 focus:outline-none focus:ring-2 focus:ring-teal-600"
+            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 focus:outline-none focus:ring-2 focus:ring-teal-600"
           >
             <option value="" disabled>— Seleccionar plantilla —</option>
             {templates.map(t => (
               <option key={t.id} value={t.id}>{t.name}</option>
             ))}
           </select>
-          <p className="text-xs text-slate-400">
-            Al seleccionar, el texto se cargará abajo con las variables completadas.
-            {hasAppointment && <span className="text-teal-600 font-medium"> (incluye los datos de la cita asignada)</span>}
+          <p className="text-[11px] text-slate-400">
+            Completa automáticamente variables del paciente
+            {hasAppointment && <span className="text-teal-600 font-medium"> y de la cita asignada</span>}.
           </p>
         </div>
       )}
 
-      {/* Comment / Response */}
-      <div className="space-y-2">
-        <Label className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Respuesta / Comentario Interno</Label>
+      {/* ── 3. Comment / Response ─────────────────────────────────────────── */}
+      <div className="space-y-1.5">
+        <Label className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
+          Respuesta / Comentario Interno
+        </Label>
         <Textarea
           ref={textareaRef}
           name="comment"
           value={comment}
           onChange={e => setComment(e.target.value)}
           placeholder="Escriba la respuesta o seleccione una plantilla arriba..."
-          className="min-h-[130px] border-slate-200 text-sm resize-none"
+          className="min-h-[120px] border-slate-200 text-sm resize-y bg-white"
         />
       </div>
 
-      {/* File attachments */}
+      {/* ── 4. Modern File Attachments Picker ─────────────────────────────── */}
       <div className="space-y-2">
-        <Label className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Adjuntar Archivos (PDF/Imágenes a enviar)</Label>
-        <Input
+        <Label className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
+          Adjuntar Archivos de Respuesta (PDF / Imágenes)
+        </Label>
+        <input
+          ref={fileInputRef}
           type="file"
-          name="attachments"
           multiple
           accept=".pdf,image/*"
-          className="text-xs text-slate-500 cursor-pointer file:text-teal-700 file:bg-teal-50 file:border-0 file:mr-4 file:px-4 file:py-1 file:rounded-full file:font-semibold hover:file:bg-teal-100"
+          onChange={handleFilesSelected}
+          className="hidden"
         />
+        <button
+          type="button"
+          onClick={() => fileInputRef.current?.click()}
+          className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl border border-dashed border-slate-300 bg-slate-50/70 hover:bg-teal-50/50 hover:border-teal-400 text-xs font-semibold text-slate-600 hover:text-teal-700 transition-colors"
+        >
+          <Upload className="h-4 w-4 text-teal-600" />
+          <span>Seleccionar archivos para enviar al paciente</span>
+        </button>
+
+        {selectedFiles.length > 0 && (
+          <div className="space-y-1.5 pt-1">
+            {selectedFiles.map((file, idx) => (
+              <div
+                key={`${file.name}-${idx}`}
+                className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-teal-50 border border-teal-200 text-xs"
+              >
+                <span className="truncate font-medium text-teal-900" title={file.name}>
+                  📎 {file.name}
+                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <span className="text-[10px] text-teal-600">
+                    {(file.size / 1024).toFixed(0)} KB
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => removeFile(idx)}
+                    className="text-teal-600 hover:text-rose-600 transition-colors"
+                    title="Quitar archivo"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
-      {/* Submit button with contextual loading state */}
+      {/* Submit button */}
       <Button
         type="submit"
         disabled={isLoading}
-        className={`w-full font-semibold mt-2 transition-all duration-300 ${
+        className={`w-full font-semibold h-10 rounded-xl shadow-sm transition-all duration-200 ${
           done
             ? 'bg-emerald-600 hover:bg-emerald-700'
             : hasAppointment
-              ? 'bg-teal-600 hover:bg-teal-700'
-              : 'bg-teal-700 hover:bg-teal-800'
+            ? 'bg-teal-600 hover:bg-teal-700'
+            : 'bg-teal-700 hover:bg-teal-800'
         }`}
       >
         {isLoading ? (

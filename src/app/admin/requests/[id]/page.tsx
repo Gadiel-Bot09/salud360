@@ -1,17 +1,29 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { createClient } from '@/lib/supabase/server'
 import { createClient as createAdminClient } from '@supabase/supabase-js'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Textarea } from '@/components/ui/textarea'
-import { Label } from '@/components/ui/label'
-import { Input } from '@/components/ui/input'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { formatCO } from '@/lib/utils'
-import { es } from 'date-fns/locale'
+import { differenceInDays, startOfDay } from 'date-fns'
 import {
-  ArrowLeft, Send, User, Mail, Phone, FileText,
-  Paperclip, Clock, CheckCircle2, AlertTriangle, Tag, Download
+  ArrowLeft,
+  Send,
+  User,
+  Mail,
+  Phone,
+  FileText,
+  Clock,
+  CheckCircle2,
+  AlertTriangle,
+  Tag,
+  Globe,
+  ShieldCheck,
+  Stethoscope,
+  Building2,
+  Calendar,
+  MapPin,
+  MessageCircle,
+  ExternalLink,
+  Flame,
 } from 'lucide-react'
 import Link from 'next/link'
 import { revalidatePath } from 'next/cache'
@@ -21,25 +33,41 @@ import { getResponseTemplates } from '@/app/admin/settings/template-actions'
 import { S3Client, GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { StatusManagementForm } from '@/components/admin/status-management-form'
+import { RequestAttachmentsViewer } from '@/components/admin/request-attachments-viewer'
+import { CopyButton } from '@/components/admin/copy-button'
 import { getBranches } from '@/app/admin/requests/branches-actions'
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-const CORE_KEYS = new Set(['fullName', 'phone', 'documentType', 'documentNumber', 'email', 'requestType', 'institutionId'])
+// Campos técnicos o ya mostrados en bloques dedicados (no repetir como texto plano)
+const EXCLUDED_DYNAMIC_KEYS = new Set([
+  'fullName',
+  'phone',
+  'documentType',
+  'documentNumber',
+  'email',
+  'requestType',
+  'institutionId',
+  'privacy_policy',
+  'canal',
+  'Tipo de Solicitud',
+  'Entidad / EPS',
+  'Detalle de la Solicitud',
+])
 
-const STATUS_MAP: Record<string, { label: string; color: string; icon: any }> = {
-  received:   { label: 'Recibida',   color: 'bg-blue-100 text-blue-800 border-blue-200',    icon: Clock },
-  processing: { label: 'En Trámite', color: 'bg-amber-100 text-amber-800 border-amber-200',  icon: AlertTriangle },
-  responded:  { label: 'Respondida', color: 'bg-teal-100 text-teal-800 border-teal-200',     icon: Send },
-  closed:     { label: 'Cerrada',    color: 'bg-emerald-100 text-emerald-800 border-emerald-200', icon: CheckCircle2 },
-  escalated:  { label: 'Escalada',   color: 'bg-red-100 text-red-800 border-red-200',        icon: AlertTriangle },
+const STATUS_MAP: Record<string, { label: string; color: string; dotColor: string; icon: any }> = {
+  received:   { label: 'Recibida',   color: 'bg-blue-100 text-blue-800 border-blue-200',       dotColor: 'bg-blue-500',    icon: Clock },
+  processing: { label: 'En Trámite', color: 'bg-amber-100 text-amber-800 border-amber-200',     dotColor: 'bg-amber-500',   icon: AlertTriangle },
+  responded:  { label: 'Respondida', color: 'bg-teal-100 text-teal-800 border-teal-200',        dotColor: 'bg-teal-500',    icon: Send },
+  closed:     { label: 'Cerrada',    color: 'bg-emerald-100 text-emerald-800 border-emerald-200', dotColor: 'bg-emerald-500', icon: CheckCircle2 },
+  escalated:  { label: 'Escalada',   color: 'bg-red-100 text-red-800 border-red-200',           dotColor: 'bg-red-500',     icon: AlertTriangle },
 }
 
 function FieldValue({ label, value }: { label: string; value: string }) {
   if (!value) return null
   return (
     <div className="space-y-1">
-      <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider">{label}</p>
+      <p className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">{label}</p>
       <p className="text-sm font-medium text-slate-800 break-words">{value || '—'}</p>
     </div>
   )
@@ -48,17 +76,16 @@ function FieldValue({ label, value }: { label: string; value: string }) {
 // ── Page ──────────────────────────────────────────────────────────────────────
 
 export default async function RequestDetailPage({ params }: { params: { id: string } }) {
-  const supabase = await createClient()
   const supabaseAdmin = createAdminClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.SUPABASE_SERVICE_ROLE_KEY!
   )
 
-    // Fetch request with related data using the Admin client to bypass RLS restrictions on attachments
-    const { data: requestRaw, error } = await supabaseAdmin
-      .from('requests')
-      .select('*, request_history(*), request_attachments(*)')
-      .eq('id', params.id)
+  // Fetch request with related data using the Admin client to bypass RLS restrictions on attachments
+  const { data: requestRaw, error } = await supabaseAdmin
+    .from('requests')
+    .select('*, request_history(*), request_attachments(*)')
+    .eq('id', params.id)
     .single()
 
   if (error || !requestRaw) {
@@ -71,16 +98,29 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
     )
   }
 
-  // Map users manually since there is no explicit Foreign Key between request_history and users
-  const { data: usersList } = await supabaseAdmin.from('users').select('id, full_name')
-  const userMap = (usersList || []).reduce((acc, u) => ({ ...acc, [u.id]: u.full_name }), {} as Record<string, string>)
+  // Parallel fetches: users map, templates, institution, catalogs, branches, and associated appointments
+  const [usersRes, templates, institutionResult, specialtiesRes, doctorsRes, branches, appointmentsRes] = await Promise.all([
+    supabaseAdmin.from('users').select('id, full_name'),
+    getResponseTemplates(),
+    supabaseAdmin.from('institutions').select('name, logo_url, colors, evolution_connected, evolution_instance_name').eq('id', requestRaw.institution_id).single(),
+    supabaseAdmin.from('specialties').select('*').eq('institution_id', requestRaw.institution_id).eq('active', true),
+    supabaseAdmin.from('doctors').select('*').eq('institution_id', requestRaw.institution_id).eq('active', true),
+    getBranches(),
+    supabaseAdmin
+      .from('appointments')
+      .select('id, appointment_date, appointment_time, doctor_name, specialty, branch_name, attended, cancelled, cancellation_reason, rescheduled, rescheduled_reason, created_at')
+      .eq('request_id', requestRaw.id)
+      .order('created_at', { ascending: false }),
+  ])
+
+  const userMap = (usersRes.data || []).reduce((acc, u) => ({ ...acc, [u.id]: u.full_name }), {} as Record<string, string>)
 
   const request = {
-      ...requestRaw,
-      request_history: (requestRaw.request_history || []).map((h: any) => ({
-          ...h,
-          users: h.user_id && userMap[h.user_id] ? { full_name: userMap[h.user_id] } : null
-      }))
+    ...requestRaw,
+    request_history: (requestRaw.request_history || []).map((h: any) => ({
+      ...h,
+      users: h.user_id && userMap[h.user_id] ? { full_name: userMap[h.user_id] } : null
+    }))
   }
 
   // Setup S3 Client for Minio
@@ -95,47 +135,60 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
   })
   const bucketName = process.env.MINIO_BUCKET_NAME!
 
-  // Generate signed URLs from MinIO
+  // Generate signed URLs from MinIO (with inline response headers so PDFs & images preview cleanly inside the modal)
   const attachmentsWithUrls = await Promise.all(
     (request.request_attachments || []).map(async (att: any) => {
       try {
+        const isPdf = att.file_type === 'application/pdf' || att.file_name?.toLowerCase().endsWith('.pdf')
         const url = await getSignedUrl(s3, new GetObjectCommand({
-            Bucket: bucketName,
-            Key: att.file_path
+          Bucket: bucketName,
+          Key: att.file_path,
+          ResponseContentDisposition: 'inline',
+          ...(isPdf ? { ResponseContentType: 'application/pdf' } : att.file_type ? { ResponseContentType: att.file_type } : {}),
         }), { expiresIn: 3600 })
         return { ...att, signedUrl: url }
       } catch (e) {
-        console.error('Error signing URL from Minio:', e);
+        console.error('Error signing URL from Minio:', e)
         return { ...att, signedUrl: null }
       }
     })
   )
 
-  // Extract dynamic fields (non-core from patient_data_json)
+  // Extract structured fields from patient_data_json
   const json = request.patient_data_json || {}
-  const dynamicFields = Object.entries(json).filter(([key]) => !CORE_KEYS.has(key))
+  const fullName        = json.fullName || json['Nombre Completo'] || '—'
+  const phone           = json.phone || json.celular || json.telefono || '—'
+  const cleanPhone      = phone !== '—' ? String(phone).replace(/\D/g, '') : ''
+  const servicio        = json['Tipo de Solicitud'] || json['Tipo de Cita'] || json['Servicio'] || null
+  const eps             = json['Entidad / EPS'] || json['entidad_eps'] || json['eps'] || null
+  const detailText      = json['Detalle de la Solicitud'] || json['detalle'] || null
+  const privacyAccepted = json['privacy_policy'] === 'on' || json['privacy_policy'] === true
+  const canal           = (request.canal === 'presencial' || json['canal'] === 'presencial') ? 'presencial' : 'online'
 
-  const fullName = json.fullName || '—'
-  const phone    = json.phone    || '—'
+  const otherDynamicFields = Object.entries(json).filter(([key, val]) => {
+    if (EXCLUDED_DYNAMIC_KEYS.has(key)) return false
+    return val !== null && val !== undefined && String(val).trim() !== ''
+  })
 
-  // Status info
-  const statusInfo = STATUS_MAP[request.status] || { label: request.status, color: 'bg-slate-100 text-slate-700 border-slate-200', icon: Tag }
+  // SLA / waiting days calculation for open requests
+  const isPendingStatus = ['received', 'processing', 'escalated'].includes(request.status)
+  const daysOpen = Math.max(0, differenceInDays(startOfDay(new Date()), startOfDay(new Date(request.created_at))))
+
+  const statusInfo = STATUS_MAP[request.status] || {
+    label: request.status,
+    color: 'bg-slate-100 text-slate-700 border-slate-200',
+    dotColor: 'bg-slate-400',
+    icon: Tag,
+  }
   const StatusIcon = statusInfo.icon
 
-  const patientAttachments = attachmentsWithUrls.filter(a => !a.file_path.includes('/admin/'))
-  const adminAttachments   = attachmentsWithUrls.filter(a =>  a.file_path.includes('/admin/'))
+  const patientAttachments = attachmentsWithUrls.filter((a: any) => !a.file_path.includes('/admin/'))
+  const adminAttachments   = attachmentsWithUrls.filter((a: any) =>  a.file_path.includes('/admin/'))
+  const associatedAppts    = appointmentsRes.data || []
 
-  // Fetch response templates and institution name for UI
-  const [templates, institutionResult, specialtiesRes, doctorsRes, branches] = await Promise.all([
-    getResponseTemplates(),
-    supabaseAdmin.from('institutions').select('name, logo_url, colors, evolution_connected, evolution_instance_name').eq('id', request.institution_id).single(),
-    supabaseAdmin.from('specialties').select('*').eq('institution_id', request.institution_id).eq('active', true),
-    supabaseAdmin.from('doctors').select('*').eq('institution_id', request.institution_id).eq('active', true),
-    getBranches()
-  ])
   const institutionName = institutionResult.data?.name || 'Salud360'
-  const specialties = specialtiesRes.data || []
-  const doctors = doctorsRes.data || []
+  const specialties     = specialtiesRes.data || []
+  const doctors         = doctorsRes.data || []
 
   // Server Action
   async function updateStatus(formData: FormData) {
@@ -150,7 +203,6 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
     const apptSpecialty  = formData.get('appt_specialty') as string
     const apptBranchName = formData.get('appt_branch_name') as string
 
-    // ── Mapeo automático Especialidad → Código CUPS (Circular 1552) ──────────
     const CUPS_MAP: Record<string, string> = {
       'Cirugia':         '890222',
       'Cirugía':         '890222',
@@ -162,7 +214,7 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
       'Primera Vez':     '890203',
       'Periodoncia':     '890221',
       'Ortodoncia':      '890223',
-      'Prótesis':        '',  // por definir
+      'Prótesis':        '',
       'Protesis':        '',
     }
     const codigoCups = apptSpecialty ? (CUPS_MAP[apptSpecialty] ?? '') : ''
@@ -171,7 +223,7 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
     const sbRLS = await createClient()
     const { data: { user } } = await sbRLS.auth.getUser()
 
-    const resendAttachments: Array<{ filename: string, content: Buffer }> = []
+    const resendAttachments: Array<{ filename: string; content: Buffer }> = []
 
     // ── Upload admin files to MinIO ─────────────────────────────────────────
     if (validFiles.length > 0) {
@@ -207,7 +259,6 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
       const { data: inst } = await sbAdm.from('institutions').select('name').eq('id', request.institution_id).single()
       const patientName = request.patient_data_json?.fullName || 'Paciente'
 
-      // Resolve branch address if a sede was selected
       let apptBranchAddress: string | null = null
       if (apptBranchName) {
         const { data: branchRow } = await sbAdm
@@ -243,14 +294,12 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
     if (['responded', 'closed', 'escalated'].includes(newStatus)) {
       await sendStatusUpdateEmail(request.patient_email, request.radicado, newStatus, comment, resendAttachments, institutionResult.data)
 
-      // ── Send WhatsApp Notification ────────────────────────────────────────────────────
       const evoInstance  = institutionResult.data?.evolution_instance_name
       const patientPhone = request.patient_data_json?.phone
         || request.patient_data_json?.celular
         || request.patient_data_json?.telefono
 
       if (evoInstance && patientPhone) {
-        // Check REAL state from Evolution API (not the Supabase flag which may be stale)
         const isReallyConnected = await checkEvolutionConnection(evoInstance)
 
         if (isReallyConnected) {
@@ -264,7 +313,6 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
             ? `Hola ${patientName}, tu solicitud *${request.radicado}* ha sido *${statusLabel}* por ${instName}:\n\n“${comment}”\n\nRevisa tu correo para ver adjuntos o más detalles.`
             : `Hola ${patientName}, el estado de tu solicitud *${request.radicado}* ha cambiado a *${statusLabel}* en ${instName}.\n\nRevisa tu correo para más información.`
 
-          // Pass raw phone — evolution.ts normalizes the number format
           const wpRes = await sendWhatsAppMessage(evoInstance, { number: patientPhone, text: wpText })
 
           await sbAdm.from('whatsapp_logs').insert({
@@ -275,16 +323,11 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
             status:        wpRes ? 'sent' : 'failed',
             error_message: wpRes ? null : 'Error al conectar con Evolution API o número inválido'
           })
-
-          console.log(`WhatsApp ${wpRes ? 'enviado' : 'FALLIDO'} a ${patientPhone} via ${evoInstance}`)
-        } else {
-          console.warn(`WhatsApp omitido: Evolution no conectado para instancia ${evoInstance}`)
         }
       }
     }
     revalidatePath(`/admin/requests/${request.id}`)
   }
-
 
   // Sorted history (newest first)
   const history = [...(request.request_history || [])].sort(
@@ -293,71 +336,283 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
 
   return (
     <div className="min-h-screen bg-slate-50">
-      <div className="max-w-6xl mx-auto p-6 md:p-8 space-y-6">
+      <div className="max-w-7xl mx-auto p-5 md:p-8 space-y-6">
 
-        {/* ── Header ── */}
-        <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4">
-          <Button asChild variant="outline" size="icon" className="shrink-0">
-            <Link href="/admin/requests"><ArrowLeft className="h-4 w-4" /></Link>
-          </Button>
-          <div className="flex-1 min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-2xl font-bold text-slate-800 tracking-tight">Solicitud</h1>
-              <span className="font-mono text-lg font-bold text-teal-700 bg-teal-50 px-3 py-0.5 rounded-full border border-teal-200">
-                {request.radicado}
-              </span>
-              <span className={`inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1 rounded-full border ${statusInfo.color}`}>
-                <StatusIcon className="h-3 w-3" />
-                {statusInfo.label}
-              </span>
+        {/* ── Enhanced Header ── */}
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+          <div className="flex items-start gap-3.5 min-w-0">
+            <Button asChild variant="outline" size="icon" className="shrink-0 rounded-xl mt-0.5 border-slate-200 hover:bg-slate-50">
+              <Link href="/admin/requests" title="Volver a Solicitudes">
+                <ArrowLeft className="h-4 w-4" />
+              </Link>
+            </Button>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-xl md:text-2xl font-bold text-slate-800 tracking-tight">Solicitud</h1>
+                <div className="inline-flex items-center gap-1 bg-teal-50 border border-teal-200 rounded-full pl-3 pr-1.5 py-0.5">
+                  <span className="font-mono text-sm md:text-base font-bold text-teal-800">
+                    {request.radicado}
+                  </span>
+                  <CopyButton value={request.radicado} label="Copiar radicado" />
+                </div>
+                <span className={`inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1 rounded-full border ${statusInfo.color}`}>
+                  <StatusIcon className="h-3.5 w-3.5" />
+                  {statusInfo.label}
+                </span>
+                {canal === 'presencial' ? (
+                  <span className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1 rounded-full bg-orange-50 text-orange-700 border border-orange-200">
+                    🏥 Presencial
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1 rounded-full bg-slate-100 text-slate-600 border border-slate-200">
+                    <Globe className="h-3 w-3" /> Portal Online
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 mt-1.5">
+                <span>
+                  Radicada el <strong className="text-slate-700">{formatCO(new Date(request.created_at), "d 'de' MMMM, yyyy 'a las' HH:mm")}</strong>
+                </span>
+                <span>·</span>
+                <span>{request.type}</span>
+                {privacyAccepted && (
+                  <>
+                    <span>·</span>
+                    <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
+                      <ShieldCheck className="h-3.5 w-3.5" /> Ley 1581 aceptada
+                    </span>
+                  </>
+                )}
+              </div>
             </div>
-            <p className="text-sm text-slate-500 mt-1">
-              Radicada el {formatCO(new Date(request.created_at), "d 'de' MMMM, yyyy 'a las' HH:mm")}
-              {' · '}{request.type}
-            </p>
           </div>
+
+          {/* SLA / Aging Badge on the right */}
+          {isPendingStatus && (
+            <div className="shrink-0">
+              {daysOpen >= 10 ? (
+                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-red-600 text-white text-xs font-bold shadow-sm">
+                  <Flame className="h-3.5 w-3.5" /> Muy Crítica · {daysOpen} días abierta
+                </span>
+              ) : daysOpen >= 5 ? (
+                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-50 text-rose-700 border border-rose-200 text-xs font-bold">
+                  <AlertTriangle className="h-3.5 w-3.5 text-rose-600" /> Crítica · {daysOpen} días sin respuesta
+                </span>
+              ) : daysOpen >= 3 ? (
+                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 text-amber-800 border border-amber-200 text-xs font-semibold">
+                  <Clock className="h-3.5 w-3.5" /> Por vencer · {daysOpen} días abierta
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-semibold">
+                  <CheckCircle2 className="h-3.5 w-3.5" /> En tiempo · {daysOpen === 0 ? 'Hoy' : `${daysOpen} día(s)`}
+                </span>
+              )}
+            </div>
+          )}
         </div>
 
         {/* ── Main Grid ── */}
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
 
-          {/* LEFT — Patient Info + Dynamic Fields + Attachments */}
+          {/* LEFT — Patient Info + Requirement + Appointments + Documents */}
           <div className="lg:col-span-2 space-y-6">
 
-            {/* Patient Identity Card */}
+            {/* 1. Patient Identity Card (with 1-Click Copy & WhatsApp) */}
             <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-              <div className="px-6 py-4 border-b border-slate-100 flex items-center gap-2">
-                <User className="h-4 w-4 text-teal-600" />
-                <h2 className="text-sm font-bold text-slate-700 uppercase tracking-wider">Información del Paciente</h2>
-              </div>
-              <div className="px-6 py-5 grid grid-cols-2 gap-x-8 gap-y-5">
-                <FieldValue label="Nombre Completo" value={fullName} />
-                <FieldValue label="Documento" value={`${request.patient_document_type} ${request.patient_document_number}`} />
-                <div className="space-y-1">
-                  <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider flex items-center gap-1"><Mail className="h-3 w-3" />Correo Electrónico</p>
-                  <a href={`mailto:${request.patient_email}`} className="text-sm font-medium text-teal-700 hover:underline break-all">{request.patient_email}</a>
+              <div className="px-6 py-3.5 border-b border-slate-100 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <User className="h-4 w-4 text-teal-600" />
+                  <h2 className="text-sm font-bold text-slate-700 uppercase tracking-wider">Información del Paciente</h2>
                 </div>
+                {cleanPhone && (
+                  <a
+                    href={`https://wa.me/57${cleanPhone}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-3 py-1 rounded-lg transition-colors"
+                  >
+                    <MessageCircle className="h-3.5 w-3.5" /> Escribir por WhatsApp
+                  </a>
+                )}
+              </div>
+
+              <div className="px-6 py-5 grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-4">
                 <div className="space-y-1">
-                  <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider flex items-center gap-1"><Phone className="h-3 w-3" />Teléfono</p>
-                  <p className="text-sm font-medium text-slate-800">{phone}</p>
+                  <p className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Nombre Completo</p>
+                  <div className="flex items-center gap-1.5">
+                    <p className="text-sm font-bold text-slate-900">{fullName}</p>
+                    <CopyButton value={fullName} label="Copiar nombre" />
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <p className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Documento</p>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <p className="text-sm font-semibold text-slate-800">
+                      <span className="text-slate-500 font-normal">{request.patient_document_type}</span>{' '}
+                      <span className="font-mono font-bold text-slate-900">{request.patient_document_number}</span>
+                    </p>
+                    <CopyButton value={request.patient_document_number || ''} label="Copiar número de documento" />
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <p className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider flex items-center gap-1">
+                    <Mail className="h-3 w-3" /> Correo Electrónico
+                  </p>
+                  <div className="flex items-center gap-1.5">
+                    <a href={`mailto:${request.patient_email}`} className="text-sm font-medium text-teal-700 hover:underline break-all">
+                      {request.patient_email}
+                    </a>
+                    <CopyButton value={request.patient_email || ''} label="Copiar correo" />
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <p className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider flex items-center gap-1">
+                    <Phone className="h-3 w-3" /> Teléfono
+                  </p>
+                  <div className="flex items-center gap-1.5">
+                    <p className="text-sm font-mono font-semibold text-slate-800">{phone}</p>
+                    <CopyButton value={cleanPhone || phone} label="Copiar teléfono" />
+                  </div>
                 </div>
               </div>
             </div>
 
-            {/* Dynamic Request Fields */}
-            {dynamicFields.length > 0 && (
-              <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-                <div className="px-6 py-4 border-b border-slate-100 flex items-center gap-2">
+            {/* 2. Highlighted Requirement Details (Clean, zero technical noise) */}
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+              <div className="px-6 py-3.5 border-b border-slate-100 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
                   <FileText className="h-4 w-4 text-teal-600" />
                   <h2 className="text-sm font-bold text-slate-700 uppercase tracking-wider">Detalle del Requerimiento</h2>
-                  <span className="ml-auto text-xs bg-slate-100 text-slate-500 px-2 py-0.5 rounded-full">{request.type}</span>
                 </div>
-                <div className="px-6 py-5 grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-5">
-                  {dynamicFields.map(([key, value]) => {
-                    const stringValue = String(value || '—')
+                <span className="text-xs bg-slate-100 text-slate-600 font-medium px-2.5 py-0.5 rounded-full">
+                  {request.type}
+                </span>
+              </div>
+
+              <div className="px-6 py-5 space-y-4">
+                {/* Key Clinical Summary Chips: Servicio + EPS */}
+                {(servicio || eps) && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {servicio && (
+                      <div className="rounded-xl bg-teal-50/70 border border-teal-200/80 px-4 py-3 flex items-center gap-3">
+                        <div className="w-9 h-9 rounded-lg bg-teal-600 text-white flex items-center justify-center shrink-0">
+                          <Stethoscope className="h-4 w-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-[10px] font-bold uppercase tracking-wider text-teal-700">Servicio Solicitado</p>
+                          <p className="text-sm font-bold text-teal-950 truncate">{servicio}</p>
+                        </div>
+                      </div>
+                    )}
+                    {eps && (
+                      <div className="rounded-xl bg-slate-50 border border-slate-200 px-4 py-3 flex items-center gap-3">
+                        <div className="w-9 h-9 rounded-lg bg-slate-700 text-white flex items-center justify-center shrink-0">
+                          <Building2 className="h-4 w-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Entidad / EPS</p>
+                          <p className="text-sm font-bold text-slate-800 truncate">{eps}</p>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Main Request Detail Highlight */}
+                {detailText && (
+                  <div className="rounded-xl bg-slate-50/90 border border-slate-200/80 p-4 space-y-1">
+                    <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Detalle / Motivo de la Solicitud</p>
+                    <p className="text-sm font-semibold text-slate-800 whitespace-pre-wrap leading-relaxed">
+                      {String(detailText)}
+                    </p>
+                  </div>
+                )}
+
+                {/* Other Dynamic Form Fields */}
+                {otherDynamicFields.length > 0 && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-4 pt-1">
+                    {otherDynamicFields.map(([key, value]) => {
+                      const stringValue = String(value || '—')
+                      return (
+                        <div key={key} className={stringValue.length > 80 ? 'sm:col-span-2' : ''}>
+                          <FieldValue label={key} value={stringValue} />
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* 3. Associated Appointments Card (if any) */}
+            {associatedAppts.length > 0 && (
+              <div className="bg-white rounded-2xl border border-teal-200 shadow-sm overflow-hidden">
+                <div className="px-6 py-3.5 border-b border-teal-100 bg-teal-50/40 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Calendar className="h-4 w-4 text-teal-700" />
+                    <h2 className="text-sm font-bold text-teal-900 uppercase tracking-wider">
+                      Citas Asociadas a esta Solicitud
+                    </h2>
+                  </div>
+                  <span className="text-xs font-semibold bg-teal-100 text-teal-800 px-2.5 py-0.5 rounded-full">
+                    {associatedAppts.length} cita{associatedAppts.length !== 1 ? 's' : ''}
+                  </span>
+                </div>
+                <div className="divide-y divide-slate-100">
+                  {associatedAppts.map((appt: any) => {
+                    const isCancelled = !!appt.cancelled
+                    const isRescheduled = !!appt.rescheduled && !isCancelled
                     return (
-                      <div key={key} className={stringValue.length > 80 ? 'col-span-2' : ''}>
-                        <FieldValue label={key} value={stringValue} />
+                      <div key={appt.id} className="px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="space-y-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className={`font-bold text-sm ${isCancelled || isRescheduled ? 'text-slate-400 line-through' : 'text-slate-900'}`}>
+                              📅 {appt.appointment_date} · 🕐 {appt.appointment_time?.slice(0, 5)}
+                            </span>
+                            {isCancelled ? (
+                              <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 border border-rose-200">
+                                🚫 Cancelada
+                              </span>
+                            ) : isRescheduled ? (
+                              <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200">
+                                🔄 Reprogramada
+                              </span>
+                            ) : appt.attended === true ? (
+                              <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
+                                ✅ Asistió
+                              </span>
+                            ) : appt.attended === false ? (
+                              <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-red-100 text-red-800 border border-red-200">
+                                ❌ No Asistió
+                              </span>
+                            ) : (
+                              <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-teal-100 text-teal-800 border border-teal-200">
+                                ⏳ Programada
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500">
+                            {appt.doctor_name && (
+                              <span className="flex items-center gap-1"><Stethoscope className="h-3 w-3" /> {appt.doctor_name}</span>
+                            )}
+                            {appt.specialty && (
+                              <span className="flex items-center gap-1"><Building2 className="h-3 w-3" /> {appt.specialty}</span>
+                            )}
+                            {appt.branch_name && (
+                              <span className="flex items-center gap-1 text-teal-700 font-medium"><MapPin className="h-3 w-3" /> {appt.branch_name}</span>
+                            )}
+                          </div>
+                        </div>
+                        <Link
+                          href={`/admin/appointments?date=${appt.appointment_date}`}
+                          className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 bg-teal-50 hover:bg-teal-100 border border-teal-200 px-3 py-1.5 rounded-lg transition-colors shrink-0"
+                        >
+                          Ver en agenda <ExternalLink className="h-3 w-3" />
+                        </Link>
                       </div>
                     )
                   })}
@@ -365,154 +620,36 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
               </div>
             )}
 
-            {/* Attachments (Patient) */}
-            {patientAttachments.length > 0 && (
-              <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-                <div className="px-6 py-4 border-b border-slate-100 flex items-center gap-2">
-                  <Paperclip className="h-4 w-4 text-teal-600" />
-                  <h2 className="text-sm font-bold text-slate-700 uppercase tracking-wider">
-                    Documentos del Paciente
-                  </h2>
-                  <span className="ml-auto text-xs bg-teal-50 text-teal-700 border border-teal-200 rounded-full px-2 py-0.5 font-semibold">
-                    {patientAttachments.length} archivo{patientAttachments.length !== 1 ? 's' : ''}
-                  </span>
-                </div>
-                <div className="px-6 py-5 space-y-4">
-                  {patientAttachments.map((file: any) => {
-                    const isImage = file.file_type?.startsWith('image/')
-                    const isPdf  = file.file_type === 'application/pdf'
-                    const sizeMb = (file.file_size / 1024 / 1024).toFixed(2)
-                    return (
-                      <div key={file.id} className="border border-slate-200 rounded-xl overflow-hidden">
-                        {/* Image preview */}
-                        {isImage && file.signedUrl && (
-                          <div className="relative bg-slate-100 max-h-72 overflow-hidden">
-                            {/* eslint-disable-next-line @next/next/no-img-element */}
-                            <img
-                              src={file.signedUrl}
-                              alt={file.file_name}
-                              className="w-full object-contain max-h-72"
-                            />
-                          </div>
-                        )}
-                        {/* PDF / generic */}
-                        {isPdf && (
-                          <div className="bg-red-50 border-b border-red-100 px-4 py-3 flex items-center gap-3">
-                            <div className="bg-red-100 rounded-lg p-2">
-                              <FileText className="h-5 w-5 text-red-600" />
-                            </div>
-                            <div>
-                              <p className="text-sm font-semibold text-red-800">Documento PDF</p>
-                              <p className="text-xs text-red-600">{sizeMb} MB</p>
-                            </div>
-                          </div>
-                        )}
-                        {/* File footer */}
-                        <div className="px-4 py-3 flex items-center justify-between bg-white">
-                          <div>
-                            <p className="text-sm font-medium text-slate-800 truncate max-w-xs">{file.file_name}</p>
-                            <p className="text-xs text-slate-400">{sizeMb} MB · {file.file_type}</p>
-                          </div>
-                          {file.signedUrl && (
-                            <a
-                              href={file.signedUrl}
-                              download={file.file_name}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-700 bg-teal-50 border border-teal-200 hover:bg-teal-100 px-3 py-1.5 rounded-lg transition-colors"
-                            >
-                              <Download className="h-3.5 w-3.5" />
-                              Descargar
-                            </a>
-                          )}
-                        </div>
-                      </div>
-                    )
-                  })}
-                </div>
-              </div>
-            )}
+            {/* 4. Patient Documents with Built-in PDF/Image Modal Preview */}
+            <RequestAttachmentsViewer
+              title="Documentos del Paciente"
+              attachments={patientAttachments}
+              variant="patient"
+            />
 
-            {/* Attachments (Admin) */}
-            {adminAttachments.length > 0 && (
-              <div className="bg-white rounded-2xl border border-teal-200 shadow-sm overflow-hidden bg-teal-50/30">
-                <div className="px-6 py-4 border-b border-teal-100 flex items-center gap-2">
-                  <FileText className="h-4 w-4 text-teal-700" />
-                  <h2 className="text-sm font-bold text-teal-800 uppercase tracking-wider">
-                    Adjuntos de Respuesta (Clínica)
-                  </h2>
-                  <span className="ml-auto text-xs bg-teal-100 text-teal-800 border border-teal-200 rounded-full px-2 py-0.5 font-semibold">
-                    {adminAttachments.length} archivo{adminAttachments.length !== 1 ? 's' : ''}
-                  </span>
-                </div>
-                <div className="px-6 py-5 space-y-4">
-                  {adminAttachments.map((file: any) => {
-                    const isImage = file.file_type?.startsWith('image/')
-                    const isPdf  = file.file_type === 'application/pdf'
-                    const sizeMb = (file.file_size / 1024 / 1024).toFixed(2)
-                    return (
-                      <div key={file.id} className="border border-teal-200 rounded-xl overflow-hidden bg-white">
-                        {isImage && file.signedUrl && (
-                          <div className="relative bg-teal-50 max-h-72 overflow-hidden border-b border-teal-100">
-                            {/* eslint-disable-next-line @next/next/no-img-element */}
-                            <img
-                              src={file.signedUrl}
-                              alt={file.file_name}
-                              className="w-full object-contain max-h-72"
-                            />
-                          </div>
-                        )}
-                        {isPdf && (
-                          <div className="bg-teal-50 border-b border-teal-100 px-4 py-3 flex items-center gap-3">
-                            <div className="bg-teal-100 rounded-lg p-2">
-                              <FileText className="h-5 w-5 text-teal-700" />
-                            </div>
-                            <div>
-                              <p className="text-sm font-semibold text-teal-900">Documento PDF</p>
-                              <p className="text-xs text-teal-700">{sizeMb} MB</p>
-                            </div>
-                          </div>
-                        )}
-                        <div className="px-4 py-3 flex items-center justify-between">
-                          <div>
-                            <p className="text-sm font-medium text-slate-800 truncate max-w-xs">{file.file_name}</p>
-                            <p className="text-xs text-slate-400">{sizeMb} MB · {file.file_type}</p>
-                          </div>
-                          {file.signedUrl && (
-                            <a
-                              href={file.signedUrl}
-                              download={file.file_name}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-700 bg-teal-50 border border-teal-200 hover:bg-teal-100 px-3 py-1.5 rounded-lg transition-colors"
-                            >
-                              <Download className="h-3.5 w-3.5" />
-                              Descargar
-                            </a>
-                          )}
-                        </div>
-                      </div>
-                    )
-                  })}
-                </div>
-              </div>
-            )}
+            {/* 5. Clinic Response Attachments */}
+            <RequestAttachmentsViewer
+              title="Adjuntos de Respuesta (Clínica)"
+              attachments={adminAttachments}
+              variant="admin"
+            />
           </div>
 
-          {/* RIGHT — Status Management + History */}
-          <div className="space-y-6">
+          {/* RIGHT — Sticky Status Management + History */}
+          <div className="space-y-6 lg:sticky lg:top-6">
 
             {/* Status Management */}
             <div className="bg-white rounded-2xl border border-teal-200 shadow-sm overflow-hidden">
               <div className="px-6 py-4 bg-gradient-to-r from-teal-700 to-teal-900">
                 <h2 className="text-sm font-bold text-white uppercase tracking-wider">Gestión de Estado</h2>
-                <p className="text-teal-200 text-xs mt-0.5">El paciente será notificado por correo al responder o cerrar</p>
+                <p className="text-teal-200 text-xs mt-0.5">El paciente será notificado por correo y WhatsApp al responder</p>
               </div>
               <div className="px-6 py-5">
                 <StatusManagementForm
                   action={updateStatus}
                   templates={templates}
                   currentStatus={request.status}
+                  defaultService={servicio}
                   requestData={{
                     patientName: fullName,
                     radicado: request.radicado,
@@ -528,38 +665,42 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
 
             {/* History Timeline */}
             <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-              <div className="px-6 py-4 border-b border-slate-100 flex items-center gap-2">
-                <Clock className="h-4 w-4 text-slate-500" />
-                <h2 className="text-sm font-bold text-slate-700 uppercase tracking-wider">Historial</h2>
+              <div className="px-6 py-3.5 border-b border-slate-100 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Clock className="h-4 w-4 text-slate-500" />
+                  <h2 className="text-sm font-bold text-slate-700 uppercase tracking-wider">Historial</h2>
+                </div>
+                <span className="text-[11px] font-semibold text-slate-400">
+                  {history.length} evento{history.length !== 1 ? 's' : ''}
+                </span>
               </div>
-              <div className="px-6 py-5">
+              <div className="px-6 py-5 max-h-[420px] overflow-y-auto">
                 {history.length === 0 ? (
                   <p className="text-sm text-slate-400 text-center py-4">Sin historial aún.</p>
                 ) : (
-                  <ol className="relative border-l border-slate-200 space-y-5">
+                  <ol className="relative border-l-2 border-slate-200 space-y-5 ml-1.5">
                     {history.map((hist: any) => {
                       const histStatus = STATUS_MAP[hist.to_status]
+                      const dotClass = histStatus?.dotColor || 'bg-teal-500'
                       return (
                         <li key={hist.id} className="ml-4">
-                          <div className="absolute -left-1.5 mt-1.5 w-3 h-3 rounded-full bg-teal-500 border-2 border-white shadow" />
-                          <div className="flex justify-between items-start mb-1">
-                            <span className="text-sm font-semibold text-slate-800">
+                          <div className={`absolute -left-[7px] mt-1.5 w-3 h-3 rounded-full ${dotClass} border-2 border-white shadow-sm`} />
+                          <div className="flex justify-between items-start gap-2 mb-1">
+                            <span className="text-xs font-bold text-slate-800 leading-snug">
                               {hist.action}
                             </span>
-                            <div className="flex flex-col items-end">
-                              <span className="text-xs text-slate-400 whitespace-nowrap">
-                                {formatCO(new Date(hist.created_at), "d MMM yyyy · HH:mm")}
-                              </span>
-                              {hist.users?.full_name && (
-                                <span className="text-xs text-slate-500 font-medium flex items-center gap-1 mt-0.5">
-                                  <User className="h-3 w-3" />
-                                  {hist.users.full_name}
-                                </span>
-                              )}
-                            </div>
+                            <span className="text-[11px] text-slate-400 whitespace-nowrap shrink-0">
+                              {formatCO(new Date(hist.created_at), "d MMM yyyy · HH:mm")}
+                            </span>
                           </div>
+                          {hist.users?.full_name && (
+                            <span className="inline-flex items-center gap-1 text-[11px] text-slate-600 font-medium bg-slate-100 px-2 py-0.5 rounded-md mb-1">
+                              <User className="h-2.5 w-2.5 text-slate-500" />
+                              {hist.users.full_name}
+                            </span>
+                          )}
                           {hist.comment && (
-                            <p className="text-xs text-slate-600 bg-slate-50 border border-slate-100 rounded-lg px-3 py-2 mt-1">
+                            <p className="text-xs text-slate-600 bg-slate-50 border border-slate-100 rounded-lg px-3 py-2 mt-1 whitespace-pre-wrap leading-relaxed">
                               {hist.comment}
                             </p>
                           )}
