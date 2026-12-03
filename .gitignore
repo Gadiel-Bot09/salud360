@@ -34,3 +34,10 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# migration backups & secrets (never commit!)
+*.dump
+*.sql.gz
+*.enc
+scripts/migration/backups/
+scripts/migration/.env*
