@@ -10,13 +10,13 @@ import { useToast } from '@/hooks/use-toast'
 import {
   Trash2, Plus, ArrowUp, ArrowDown, Save, Loader2,
   ChevronDown, ChevronRight, GitBranch, X, Eye, EyeOff,
-  Shield, Layers, ClipboardList, UploadCloud
+  Shield, Layers, ClipboardList, UploadCloud, Sparkles
 } from 'lucide-react'
 
 // Import types and utilities from the shared neutral module (NO 'use client')
 // Server files MUST import directly from '@/lib/form-template' — NOT from here.
 import type { FormFieldType, SystemRole, SubField, FormField, RequestType, FormTemplate } from '@/lib/form-template'
-import { DEFAULT_TEMPLATE, parseTemplate } from '@/lib/form-template'
+import { DEFAULT_TEMPLATE, CLINICAL_HISTORY_TEMPLATE, parseTemplate } from '@/lib/form-template'
 
 // Re-export for convenience of client-side consumers
 export type { FormFieldType, SystemRole, SubField, ConditionalOption, FormField, RequestType, FormTemplate } from '@/lib/form-template'
@@ -50,6 +50,7 @@ const SUB_FIELD_TYPES: Array<{ value: Exclude<FormFieldType, 'select'>; label: s
   { value: 'date', label: 'Fecha' },
   { value: 'file', label: 'Archivo' },
   { value: 'email', label: 'Correo' },
+  { value: 'signature', label: 'Firma Digital' },
 ]
 
 // ─── Sub-field Editor ──────────────────────────────────────────────────────────
@@ -459,7 +460,7 @@ function FormPreview({ template }: { template: FormTemplate }) {
   const selectedType = template.requestTypes.find(rt => rt.id === selectedTypeId)
 
   const handleFormChange = (e: React.ChangeEvent<HTMLFormElement>) => {
-    const target = e.target as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement
+    const target = e.target as unknown as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement
     setFormValues(prev => ({ ...prev, [target.name]: target.value }))
   }
 
@@ -545,10 +546,11 @@ interface FormBuilderProps {
   initialTemplateName?: string
   templateId: string | null
   institutionId: string
+  enableConditionalForms?: boolean
   onSave: (template: FormTemplate, name: string, institutionId: string) => Promise<{ success: boolean; error?: string }>
 }
 
-export function FormBuilder({ initialTemplate, initialTemplateName, templateId, institutionId, onSave }: FormBuilderProps) {
+export function FormBuilder({ initialTemplate, initialTemplateName, templateId, institutionId, enableConditionalForms = false, onSave }: FormBuilderProps) {
   const [template, setTemplate] = useState<FormTemplate>(initialTemplate || DEFAULT_TEMPLATE)
   const [templateName, setTemplateName] = useState(initialTemplateName || 'Formulario de Radicación')
   const [activeTab, setActiveTab] = useState<'fields' | 'types'>('fields')
@@ -619,6 +621,38 @@ export function FormBuilder({ initialTemplate, initialTemplateName, templateId, 
             <p className="text-sm font-bold text-amber-800">Sin plantilla guardada</p>
             <p className="text-xs text-amber-700 mt-0.5">Configure el formulario abajo y presione «Publicar Cambios» para activarlo en el portal público.</p>
           </div>
+        </div>
+      )}
+
+      {/* Clinical History Conditional Preset Banner (only when conditional_forms module is enabled) */}
+      {enableConditionalForms && (
+        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 bg-gradient-to-r from-purple-50 via-indigo-50/60 to-white border border-purple-200 rounded-xl px-5 py-4">
+          <div className="space-y-0.5">
+            <p className="text-sm font-bold text-purple-900 flex items-center gap-1.5">
+              <Sparkles className="w-4 h-4 text-purple-600" />
+              Módulo Formularios Condicionales HC Activo
+            </p>
+            <p className="text-xs text-purple-700">
+              Carga en 1 clic la estructura condicional oficial (Titular, Tercero Autorizado, Paciente Fallecido y Menor de Edad) con sus anexos y firma digital.
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setTemplate(JSON.parse(JSON.stringify(CLINICAL_HISTORY_TEMPLATE)))
+              setTemplateName('Solicitud de Historia Clínica')
+              toast({
+                title: 'Plantilla Historia Clínica cargada',
+                description: 'Revisa los campos condicionales y presiona «Publicar Cambios» para guardarla.',
+              })
+            }}
+            className="shrink-0 border-purple-300 bg-white text-purple-800 hover:bg-purple-50 font-semibold gap-1.5"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            Cargar Plantilla Historia Clínica
+          </Button>
         </div>
       )}
 

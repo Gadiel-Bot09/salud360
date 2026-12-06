@@ -30,6 +30,9 @@ export async function POST(request: Request) {
 
         // 2. Dynamic JSON Fields Extraction (Any non-core field except files)
         const patientData: Record<string, string> = {}
+        // Preservar firmas Base64 en memoria para incrustarlas en formatos PDF/DOCX oficiales
+        // sin inflar requests.patient_data_json en PostgreSQL
+        const signatureMap: Record<string, string> = {}
         // filesToUpload stores { file, label? } so we can save the document label in the attachment record
         const filesToUpload: { file: File; docLabel?: string }[] = []
         const entries = Array.from(formData.entries())
@@ -65,14 +68,16 @@ export async function POST(request: Request) {
                  // convert it to a real PNG buffer and queue it for MinIO upload.
                  const strVal = value as string
                  if (strVal.startsWith('data:image/')) {
+                     const sigLabel = labels[key] || 'Firma del Solicitante'
+                     signatureMap[sigLabel] = strVal
                      const base64 = strVal.split(',')[1]
                      if (base64) {
                          const buffer = Buffer.from(base64, 'base64')
                          const syntheticFile = new File([buffer], `${key}.png`, { type: 'image/png' })
-                         filesToUpload.push({ file: syntheticFile, docLabel: labels[key] || 'Firma del Solicitante' })
+                         filesToUpload.push({ file: syntheticFile, docLabel: sigLabel })
                      }
                      // Store a placeholder in patientData instead of the huge Base64
-                     patientData[labels[key] || key] = '[Firma adjunta — ver archivos]'
+                     patientData[sigLabel] = '[Firma adjunta — ver archivos]'
                  } else {
                      const finalKey = labels[key] || key
                      patientData[finalKey] = strVal
@@ -201,19 +206,30 @@ export async function POST(request: Request) {
             }
         }
 
+        // Fetch institution branding once for both email and legal PDF generation
+        let instData: { name: string; logo_url?: string | null; colors?: any } | null = null
         try {
-            // Fetch institution branding for branded email
-            const { data: instData } = await supabase
+            const { data } = await supabase
                 .from('institutions')
                 .select('name, logo_url, colors')
                 .eq('id', institutionId)
                 .single()
+            instData = data
             await sendEmailConfirmation(email, radicado, fullName, requestType, patientData, instData)
         } catch(e) { console.error('Email failed, but request succeeded:', e) }
 
-        // Document Generation
+        // Document Generation (PDF oficial firmado + plantillas .docx en MinIO)
         try {
-            await generateLegalDocuments(institutionId, requestId, patientData, requestType)
+            await generateLegalDocuments(institutionId, requestId, patientData, requestType, {
+                radicado,
+                documentType,
+                documentNumber,
+                email,
+                phone,
+                fullName,
+                signatures: signatureMap,
+                institution: instData,
+            })
         } catch(e) { console.error('Document generation failed:', e) }
 
         return NextResponse.json({ success: true, radicado })

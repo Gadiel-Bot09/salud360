@@ -20,6 +20,7 @@ import { getBranches } from '@/app/admin/requests/branches-actions'
 import { SeasonalThemeManager } from '@/components/admin/seasonal-theme-manager'
 import { PortalAnnouncementManager } from '@/components/admin/portal-announcement-manager'
 import { SettingsHub, type SettingsTabId } from '@/components/admin/settings-hub'
+import { resolveInstitutionModules } from '@/lib/modules'
 import {
   Settings,
   FileText,
@@ -65,9 +66,11 @@ export default async function SettingsPage({
     institution = data
   }
 
+  const instModules = resolveInstitutionModules(institution?.settings_json)
+
   // ── Check REAL Evolution state at server render time ──────────────────────
   let initialEvolutionConnected = institution?.evolution_connected ?? false
-  if (institution?.evolution_instance_name && !initialEvolutionConnected) {
+  if (instModules.whatsapp && institution?.evolution_instance_name && !initialEvolutionConnected) {
     try {
       const EVO_URL = process.env.EVOLUTION_API_URL
       const EVO_KEY = process.env.EVOLUTION_API_KEY
@@ -258,8 +261,8 @@ export default async function SettingsPage({
 
   const channelsSlot = (
     <>
-      {/* Conexión WhatsApp */}
-      {institution && (
+      {/* Conexión WhatsApp (solo si el módulo WhatsApp está activo para la institución) */}
+      {institution && instModules.whatsapp && (
         <WhatsAppConnectionSection
           institution={institution}
           initialConnected={initialEvolutionConnected}

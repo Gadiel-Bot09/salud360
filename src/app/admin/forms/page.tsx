@@ -2,6 +2,7 @@ import { createClient } from '@/lib/supabase/server'
 import { createClient as createAdminClient } from '@supabase/supabase-js'
 import { FormBuilder } from '@/components/admin/form-builder'
 import { parseTemplate } from '@/lib/form-template'
+import { resolveInstitutionModules } from '@/lib/modules'
 import { FileEdit, Building2 } from 'lucide-react'
 import { saveFormTemplate } from './actions'
 import Link from 'next/link'
@@ -94,14 +95,22 @@ async function DataLoader({ activeInstitutionId, supabase }: { activeInstitution
         process.env.SUPABASE_SERVICE_ROLE_KEY!
     )
 
-    const { data: template } = await supabaseAdmin
-       .from('form_templates')
-       .select('*')
-       .eq('institution_id', activeInstitutionId)
-       .single()
+    const [{ data: template }, { data: instRow }] = await Promise.all([
+       supabaseAdmin
+          .from('form_templates')
+          .select('*')
+          .eq('institution_id', activeInstitutionId)
+          .single(),
+       supabaseAdmin
+          .from('institutions')
+          .select('settings_json')
+          .eq('id', activeInstitutionId)
+          .single(),
+    ])
 
     const initialTemplate = parseTemplate(template?.fields_json || null)
     const initialFields = initialTemplate.fields
+    const instModules = resolveInstitutionModules(instRow?.settings_json)
 
     return (
         <div className="mt-4 space-y-6">
@@ -129,6 +138,7 @@ async function DataLoader({ activeInstitutionId, supabase }: { activeInstitution
                             {f.type === 'select' && '🔽'}
                             {f.type === 'file' && '📎'}
                             {f.type === 'textarea' && '📝'}
+                            {f.type === 'signature' && '✍️'}
                          </span>
                          <span className="font-medium text-slate-700 truncate">{f.label || '(sin nombre)'}</span>
                          {f.required && <span className="ml-auto text-red-400 font-bold shrink-0">*</span>}
@@ -146,6 +156,7 @@ async function DataLoader({ activeInstitutionId, supabase }: { activeInstitution
               initialTemplateName={template?.name}
               templateId={template?.id || null} 
               institutionId={activeInstitutionId} 
+              enableConditionalForms={instModules.conditional_forms}
               onSave={saveFormTemplate} 
            />
         </div>

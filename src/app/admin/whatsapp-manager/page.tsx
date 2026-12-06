@@ -3,6 +3,8 @@ import { createClient as createAdminClient } from '@supabase/supabase-js'
 import { redirect } from 'next/navigation'
 import { WhatsAppManagerClient } from './whatsapp-manager-client'
 import { Smartphone } from 'lucide-react'
+import { resolveInstitutionModules } from '@/lib/modules'
+import { ModuleDisabledState } from '@/components/admin/module-disabled-state'
 
 export const dynamic = 'force-dynamic'
 
@@ -14,7 +16,7 @@ export default async function WhatsAppManagerPage() {
   // Verificar permiso whatsapp.manage
   const { data: userProfile } = await supabase
     .from('users')
-    .select('role_id, institution_id, roles(name, permissions)')
+    .select('role_id, institution_id, roles(name, permissions), institutions(settings_json)')
     .eq('id', user.id)
     .single()
 
@@ -30,6 +32,17 @@ export default async function WhatsAppManagerPage() {
 
   if (!profile?.institution_id) {
     redirect('/admin/dashboard')
+  }
+
+  const instModules = resolveInstitutionModules(profile?.institutions?.settings_json)
+  if (!instModules.whatsapp) {
+    return (
+      <ModuleDisabledState
+        moduleName="Conexión de WhatsApp"
+        description="La integración de WhatsApp no está habilitada para esta institución."
+        isSuperAdmin={isSuperAdmin}
+      />
+    )
   }
 
   const supabaseAdmin = createAdminClient(

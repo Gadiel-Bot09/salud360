@@ -5,11 +5,13 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { createInstitution } from './actions'
-import { Plus, UploadCloud, X, ImageIcon } from 'lucide-react'
+import { MODULE_PRESETS, type ModulePresetId } from '@/lib/modules'
+import { Plus, UploadCloud, X, Check } from 'lucide-react'
 
 export function InstitutionForm() {
   const [preview, setPreview] = useState<string | null>(null)
   const [fileName, setFileName] = useState<string | null>(null)
+  const [preset, setPreset] = useState<ModulePresetId>('standard_ips')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -32,12 +34,14 @@ export function InstitutionForm() {
   async function handleSubmit(formData: FormData) {
     setLoading(true)
     setError(null)
+    formData.set('module_preset', preset)
     const result = await createInstitution(formData)
     setLoading(false)
     if (result?.success === false) {
       setError(result.error ?? 'Error desconocido')
     } else {
       formRef.current?.reset()
+      setPreset('standard_ips')
       clearFile()
     }
   }
@@ -50,17 +54,49 @@ export function InstitutionForm() {
         <Input
           id="name"
           name="name"
-          placeholder="Ej. EPS Sanitas"
+          placeholder="Ej. Clínica Regional del Sinú"
           required
           className="h-10"
         />
+      </div>
+
+      {/* Perfil Modular Inicial */}
+      <div className="space-y-2">
+        <Label>Perfil de Módulos Inicial</Label>
+        <input type="hidden" name="module_preset" value={preset} />
+        <div className="space-y-2">
+          {Object.values(MODULE_PRESETS).map(item => {
+            const selected = preset === item.id
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setPreset(item.id)}
+                className={`w-full text-left p-3 rounded-xl border transition-all ${
+                  selected
+                    ? 'border-teal-600 bg-teal-50/70 ring-2 ring-teal-500/20'
+                    : 'border-slate-200 bg-white hover:border-slate-300'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-800">{item.name}</span>
+                  {selected && (
+                    <span className="w-4 h-4 rounded-full bg-teal-600 text-white flex items-center justify-center shrink-0">
+                      <Check className="w-2.5 h-2.5" />
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-500 mt-1 leading-snug">{item.description}</p>
+              </button>
+            )
+          })}
+        </div>
       </div>
 
       {/* Logo upload */}
       <div className="space-y-2">
         <Label>Logo de la Institución (Opcional)</Label>
 
-        {/* Drop zone / trigger */}
         <div
           onClick={() => fileInputRef.current?.click()}
           className="relative border-2 border-dashed border-slate-200 rounded-xl p-4 cursor-pointer hover:border-teal-400 hover:bg-teal-50/30 transition-all group"
@@ -95,7 +131,6 @@ export function InstitutionForm() {
           )}
         </div>
 
-        {/* Hidden file input */}
         <input
           ref={fileInputRef}
           id="logo_file"
@@ -107,7 +142,6 @@ export function InstitutionForm() {
         />
       </div>
 
-      {/* Error */}
       {error && (
         <p className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
           {error}

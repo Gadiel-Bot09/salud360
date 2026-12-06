@@ -4,6 +4,7 @@ import { AlertTriangle, Globe2, Building, Stethoscope, Sunrise, Sun, Moon, Ghost
 import { createClient } from '@/lib/supabase/server'
 import { getTimeGreeting } from '@/lib/utils'
 import { getSeasonalConfig } from '@/lib/seasonal-theme'
+import { resolveInstitutionModules } from '@/lib/modules'
 
 export const dynamic = 'force-dynamic'
 
@@ -23,7 +24,8 @@ export default async function DashboardPage() {
     const isGlobal = profile?.roles?.name === 'Super Admin'
     const institutionName = (userProfile?.institutions as any)?.name || 'Red Desconocida'
     const institutionSlug = (userProfile?.institutions as any)?.slug || ''
-    const presencialUrl = institutionSlug ? `/portal/${institutionSlug}?canal=presencial` : null
+    const instModules = resolveInstitutionModules((userProfile?.institutions as any)?.settings_json)
+    const presencialUrl = institutionSlug && instModules.presencial_channel ? `/portal/${institutionSlug}?canal=presencial` : null
 
     const greeting = getTimeGreeting(
         profile?.full_name || (user?.user_metadata as any)?.full_name || null,

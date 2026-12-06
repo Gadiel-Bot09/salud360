@@ -26,16 +26,28 @@ import {
   Flame,
 } from 'lucide-react'
 import Link from 'next/link'
+import { headers } from 'next/headers'
 import { revalidatePath } from 'next/cache'
-import { sendStatusUpdateEmail, sendAppointmentConfirmationEmail } from '@/lib/brevo'
+import { sendStatusUpdateEmail, sendAppointmentConfirmationEmail, type SecureDeliveryEmailInfo } from '@/lib/brevo'
 import { sendWhatsAppMessage, checkEvolutionConnection } from '@/lib/evolution'
 import { getResponseTemplates } from '@/app/admin/settings/template-actions'
 import { S3Client, GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { StatusManagementForm } from '@/components/admin/status-management-form'
 import { RequestAttachmentsViewer } from '@/components/admin/request-attachments-viewer'
+import { ClinicalAuditPanel, type AuditorCandidate } from '@/components/admin/clinical-audit-panel'
 import { CopyButton } from '@/components/admin/copy-button'
 import { getBranches } from '@/app/admin/requests/branches-actions'
+import { resolveInstitutionModules, resolveModuleSettings } from '@/lib/modules'
+import {
+  normalizeAuditStatus,
+  evaluateHybridDelivery,
+  validateDocumentalDelivery,
+  formatBytes,
+  type DeliveryFileDescriptor,
+  type DeliveryLinkRecord,
+} from '@/lib/clinical-audit'
+import { createSecureDeliveryLink, downloadMinioObjectBuffer } from '@/lib/delivery-links'
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -102,7 +114,7 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
   const [usersRes, templates, institutionResult, specialtiesRes, doctorsRes, branches, appointmentsRes] = await Promise.all([
     supabaseAdmin.from('users').select('id, full_name'),
     getResponseTemplates(),
-    supabaseAdmin.from('institutions').select('name, logo_url, colors, evolution_connected, evolution_instance_name').eq('id', requestRaw.institution_id).single(),
+    supabaseAdmin.from('institutions').select('name, logo_url, colors, evolution_connected, evolution_instance_name, settings_json').eq('id', requestRaw.institution_id).single(),
     supabaseAdmin.from('specialties').select('*').eq('institution_id', requestRaw.institution_id).eq('active', true),
     supabaseAdmin.from('doctors').select('*').eq('institution_id', requestRaw.institution_id).eq('active', true),
     getBranches(),
@@ -114,6 +126,70 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
   ])
 
   const userMap = (usersRes.data || []).reduce((acc, u) => ({ ...acc, [u.id]: u.full_name }), {} as Record<string, string>)
+  const instModules = resolveInstitutionModules((institutionResult.data as any)?.settings_json)
+  const instModuleSettings = resolveModuleSettings((institutionResult.data as any)?.settings_json)
+  const currentAuditStatus = normalizeAuditStatus((requestRaw as any).audit_status)
+
+  // Datos exclusivos de Auditoría HC y Enlaces Seguros (solo si el módulo está activo — 0 consultas extra para ODIECO)
+  let auditorCandidates: AuditorCandidate[] = []
+  let deliveryLinks: DeliveryLinkRecord[] = []
+  let canAssignAudit = false
+  let canDecideAudit = false
+  let appOrigin = process.env.NEXT_PUBLIC_APP_URL || 'https://salud360.sinuhub.com'
+
+  if (instModules.clinical_history_audit || instModules.hybrid_delivery) {
+    try {
+      const hdrs = await headers()
+      const host = hdrs.get('host')
+      if (host) {
+        const proto = host.includes('localhost') || host.startsWith('127.') ? 'http' : 'https'
+        appOrigin = `${proto}://${host}`
+      }
+    } catch { /* fallback to NEXT_PUBLIC_APP_URL */ }
+
+    const sbUser = await createClient()
+    const { data: { user: authUser } } = await sbUser.auth.getUser()
+
+    const [callerProfileRes, instUsersRes, linksRes] = await Promise.all([
+      authUser
+        ? supabaseAdmin.from('users').select('id, roles(name, permissions)').eq('id', authUser.id).single()
+        : Promise.resolve({ data: null }),
+      instModules.clinical_history_audit
+        ? supabaseAdmin
+            .from('users')
+            .select('id, full_name, email, roles(name)')
+            .eq('institution_id', requestRaw.institution_id)
+            .eq('active', true)
+            .order('full_name')
+        : Promise.resolve({ data: [] }),
+      supabaseAdmin
+        .from('request_delivery_links')
+        .select('*')
+        .eq('request_id', requestRaw.id)
+        .order('created_at', { ascending: false }),
+    ])
+
+    const callerRoleName = (callerProfileRes.data as any)?.roles?.name || ''
+    const callerPerms: string[] = (callerProfileRes.data as any)?.roles?.permissions || []
+    const isAdminCaller = callerRoleName === 'Super Admin' || callerRoleName === 'Admin Institución' || callerPerms.includes('*')
+    canAssignAudit = isAdminCaller || callerPerms.includes('audit.assign') || callerPerms.includes('requests.edit') || callerPerms.includes('documental.deliver')
+    canDecideAudit =
+      isAdminCaller ||
+      callerPerms.includes('audit.decide') ||
+      callerRoleName === 'Auditor' ||
+      (Boolean(authUser?.id) && (requestRaw as any).assigned_auditor_id === authUser?.id)
+
+    auditorCandidates = ((instUsersRes.data || []) as any[]).map(u => ({
+      id: u.id,
+      full_name: u.full_name,
+      email: u.email,
+      role_name: u.roles?.name || 'Gestor',
+    }))
+
+    if (!linksRes.error && Array.isArray(linksRes.data)) {
+      deliveryLinks = linksRes.data as DeliveryLinkRecord[]
+    }
+  }
 
   const request = {
     ...requestRaw,
@@ -191,17 +267,46 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
   const doctors         = doctorsRes.data || []
 
   // Server Action
-  async function updateStatus(formData: FormData) {
+  async function updateStatus(formData: FormData): Promise<{ success?: boolean; error?: string } | void> {
     'use server'
-    const newStatus      = formData.get('status') as string
-    const comment        = formData.get('comment') as string
-    const fileEntries    = formData.getAll('attachments') as File[]
-    const validFiles     = fileEntries.filter(f => f.size > 0)
-    const apptDate       = formData.get('appt_date') as string
-    const apptTime       = formData.get('appt_time') as string
-    const apptDoctor     = formData.get('appt_doctor') as string
-    const apptSpecialty  = formData.get('appt_specialty') as string
-    const apptBranchName = formData.get('appt_branch_name') as string
+    const newStatus           = formData.get('status') as string
+    const comment             = formData.get('comment') as string
+    const fileEntries         = formData.getAll('attachments') as File[]
+    const validFiles          = fileEntries.filter(f => f.size > 0)
+    const preUploadedRaw      = (formData.get('pre_uploaded_attachments') as string) || ''
+    const directWithoutAudit  = formData.get('direct_without_audit') === 'true'
+    const directDeliveryReason = ((formData.get('direct_delivery_reason') as string) || '').trim()
+    const apptDate            = formData.get('appt_date') as string
+    const apptTime            = formData.get('appt_time') as string
+    const apptDoctor          = formData.get('appt_doctor') as string
+    const apptSpecialty       = formData.get('appt_specialty') as string
+    const apptBranchName      = formData.get('appt_branch_name') as string
+
+    let preUploadedFiles: DeliveryFileDescriptor[] = []
+    if (preUploadedRaw) {
+      try {
+        const parsed = JSON.parse(preUploadedRaw)
+        if (Array.isArray(parsed)) preUploadedFiles = parsed
+      } catch {
+        return { success: false, error: 'Metadatos de archivos pre-cargados inválidos.' }
+      }
+    }
+
+    const totalUploadedCount = validFiles.length + preUploadedFiles.length
+
+    // Doble validación en servidor de la regla dual de Auditoría HC / Gestión Documental
+    const deliveryValidation = validateDocumentalDelivery({
+      auditModuleEnabled: instModules.clinical_history_audit,
+      auditStatus: currentAuditStatus,
+      newStatus,
+      hasAttachments: totalUploadedCount > 0,
+      directWithoutAudit,
+      directReason: directDeliveryReason,
+    })
+
+    if (!deliveryValidation.allowed) {
+      return { success: false, error: deliveryValidation.error }
+    }
 
     const CUPS_MAP: Record<string, string> = {
       'Cirugia':         '890222',
@@ -224,8 +329,22 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
     const { data: { user } } = await sbRLS.auth.getUser()
 
     const resendAttachments: Array<{ filename: string; content: Buffer }> = []
+    const uploadedDescriptors: DeliveryFileDescriptor[] = []
+    const inMemoryBuffers = new Map<string, Buffer>()
 
-    // ── Upload admin files to MinIO ─────────────────────────────────────────
+    // ── 1. Registrar archivos ya subidos directamente a MinIO (Entrega Híbrida / 10-100 MB) ─
+    for (const pf of preUploadedFiles) {
+      await sbAdm.from('request_attachments').insert({
+        request_id: request.id,
+        file_name: pf.fileName,
+        file_path: pf.key,
+        file_type: pf.fileType || 'application/pdf',
+        file_size: pf.fileSize || 0,
+      })
+      uploadedDescriptors.push(pf)
+    }
+
+    // ── 2. Subir archivos recibidos vía FormData clásico (ODIECO / adjuntos livianos) ─
     if (validFiles.length > 0) {
       const s3Client = new S3Client({
         region: 'us-east-1',
@@ -241,13 +360,49 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
           const buffer = Buffer.from(await file.arrayBuffer())
           await s3Client.send(new PutObjectCommand({ Bucket: process.env.MINIO_BUCKET_NAME!, Key: uploadPath, Body: buffer, ContentType: file.type }))
           await sbAdm.from('request_attachments').insert({ request_id: request.id, file_name: file.name, file_path: uploadPath, file_type: file.type, file_size: file.size })
-          resendAttachments.push({ filename: file.name, content: buffer })
+          uploadedDescriptors.push({ key: uploadPath, fileName: file.name, fileType: file.type, fileSize: file.size })
+          inMemoryBuffers.set(uploadPath, buffer)
         } catch (e) { console.error('Admin file upload fail:', e) }
       }
     }
 
+    // ── 3. Decisión automática de Entrega Híbrida (< umbral MB adjunto / >= umbral MB enlace seguro MinIO) ─
+    const hybridEval = evaluateHybridDelivery(
+      uploadedDescriptors,
+      instModuleSettings.hybrid_threshold_mb,
+      instModules.hybrid_delivery
+    )
+
+    let secureDeliveryInfo: SecureDeliveryEmailInfo | null = null
+
+    if (hybridEval.mode === 'secure_link' && uploadedDescriptors.length > 0) {
+      const createdLink = await createSecureDeliveryLink({
+        requestId: request.id,
+        institutionId: request.institution_id,
+        files: uploadedDescriptors,
+        expiryDays: instModuleSettings.delivery_link_expiry_days,
+        createdBy: user?.id || null,
+        baseUrl: appOrigin,
+      })
+      if (createdLink) {
+        secureDeliveryInfo = {
+          url: createdLink.publicUrl,
+          expiresAtFormatted: formatCO(new Date(createdLink.record.expires_at), "d 'de' MMMM 'de' yyyy · HH:mm"),
+          totalSizeLabel: formatBytes(hybridEval.totalBytes),
+          fileCount: uploadedDescriptors.length,
+        }
+      }
+    } else if (hybridEval.mode === 'attachment' && uploadedDescriptors.length > 0) {
+      for (const desc of uploadedDescriptors) {
+        const buf = inMemoryBuffers.get(desc.key) || (await downloadMinioObjectBuffer(desc.key))
+        if (buf) {
+          resendAttachments.push({ filename: desc.fileName, content: buf })
+        }
+      }
+    }
+
     // ── Save appointment if provided ────────────────────────────────────────
-    if (apptDate && apptTime) {
+    if (instModules.appointments && apptDate && apptTime) {
       await sbAdm.from('appointments').insert({
         request_id: request.id, appointment_date: apptDate, appointment_time: apptTime,
         doctor_name: apptDoctor || null, specialty: apptSpecialty || null,
@@ -284,22 +439,68 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
     }
 
     // ── Update status + history ─────────────────────────────────────────────
-    await sbAdm.from('requests').update({ status: newStatus, updated_at: new Date().toISOString() }).eq('id', request.id)
+    const nowIso = new Date().toISOString()
+    const requestUpdatePayload: Record<string, any> = {
+      status: newStatus,
+      updated_at: nowIso,
+    }
+
+    // Solo escribir columnas aditivas de Fase 3 en instituciones con el módulo activo (0 riesgo para ODIECO)
+    if (instModules.clinical_history_audit || instModules.hybrid_delivery) {
+      if (deliveryValidation.mode === 'direct_without_audit') {
+        requestUpdatePayload.direct_delivery_without_audit = true
+        requestUpdatePayload.direct_delivery_reason = directDeliveryReason
+      }
+      if (['responded', 'closed'].includes(newStatus)) {
+        requestUpdatePayload.delivered_at = nowIso
+      }
+    }
+
+    await sbAdm.from('requests').update(requestUpdatePayload).eq('id', request.id)
+
+    const actionSuffixParts: string[] = []
+    if (apptDate) {
+      actionSuffixParts.push(`Cita: ${apptDate} ${apptTime}${apptBranchName ? ` · Sede: ${apptBranchName}` : ''}`)
+    }
+    if (deliveryValidation.mode === 'direct_without_audit') {
+      actionSuffixParts.push('Envío directo Gestión Documental (sin auditoría)')
+    }
+    if (secureDeliveryInfo) {
+      actionSuffixParts.push(`Enlace Seguro MinIO (${secureDeliveryInfo.totalSizeLabel})`)
+    }
+
+    const historyComment = [
+      comment || '',
+      deliveryValidation.mode === 'direct_without_audit' && directDeliveryReason
+        ? `[Envío directo sin auditoría] Motivo: ${directDeliveryReason}`
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n') || null
+
     await sbAdm.from('request_history').insert({
       request_id: request.id,
-      action: `Estado actualizado a ${STATUS_MAP[newStatus]?.label || newStatus}${apptDate ? ` · Cita: ${apptDate} ${apptTime}${apptBranchName ? ` · Sede: ${apptBranchName}` : ''}` : ''}`,
+      action: `Estado actualizado a ${STATUS_MAP[newStatus]?.label || newStatus}${actionSuffixParts.length > 0 ? ` · ${actionSuffixParts.join(' · ')}` : ''}`,
       from_status: request.status, to_status: newStatus,
-      user_id: user?.id, comment: comment || null
+      user_id: user?.id, comment: historyComment
     })
     if (['responded', 'closed', 'escalated'].includes(newStatus)) {
-      await sendStatusUpdateEmail(request.patient_email, request.radicado, newStatus, comment, resendAttachments, institutionResult.data)
+      await sendStatusUpdateEmail(
+        request.patient_email,
+        request.radicado,
+        newStatus,
+        comment,
+        resendAttachments,
+        institutionResult.data,
+        secureDeliveryInfo
+      )
 
       const evoInstance  = institutionResult.data?.evolution_instance_name
       const patientPhone = request.patient_data_json?.phone
         || request.patient_data_json?.celular
         || request.patient_data_json?.telefono
 
-      if (evoInstance && patientPhone) {
+      if (instModules.whatsapp && evoInstance && patientPhone) {
         const isReallyConnected = await checkEvolutionConnection(evoInstance)
 
         if (isReallyConnected) {
@@ -327,6 +528,8 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
       }
     }
     revalidatePath(`/admin/requests/${request.id}`)
+    revalidatePath('/admin/audit')
+    return { success: true }
   }
 
   // Sorted history (newest first)
@@ -548,8 +751,8 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
               </div>
             </div>
 
-            {/* 3. Associated Appointments Card (if any) */}
-            {associatedAppts.length > 0 && (
+            {/* 3. Associated Appointments Card (if any and module enabled) */}
+            {instModules.appointments && associatedAppts.length > 0 && (
               <div className="bg-white rounded-2xl border border-teal-200 shadow-sm overflow-hidden">
                 <div className="px-6 py-3.5 border-b border-teal-100 bg-teal-50/40 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
@@ -620,6 +823,32 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
               </div>
             )}
 
+            {/* 3B. Clinical History Audit & Documental Governance Panel (only when module enabled) */}
+            {instModules.clinical_history_audit && (
+              <ClinicalAuditPanel
+                requestId={request.id}
+                auditStatus={currentAuditStatus}
+                assignedAuditorId={(requestRaw as any).assigned_auditor_id || null}
+                assignedAuditorName={
+                  (requestRaw as any).assigned_auditor_id
+                    ? (userMap[(requestRaw as any).assigned_auditor_id] || 'Auditor')
+                    : null
+                }
+                auditDecisionNotes={(requestRaw as any).audit_decision_notes || null}
+                auditAuthorizedScope={(requestRaw as any).audit_authorized_scope || null}
+                auditAssignedAt={(requestRaw as any).audit_assigned_at || null}
+                auditDecidedAt={(requestRaw as any).audit_decided_at || null}
+                directDeliveryWithoutAudit={Boolean((requestRaw as any).direct_delivery_without_audit)}
+                directDeliveryReason={(requestRaw as any).direct_delivery_reason || null}
+                deliveredAt={(requestRaw as any).delivered_at || null}
+                auditors={auditorCandidates}
+                canAssign={canAssignAudit}
+                canDecide={canDecideAudit}
+                deliveryLinks={deliveryLinks}
+                appOrigin={appOrigin}
+              />
+            )}
+
             {/* 4. Patient Documents with Built-in PDF/Image Modal Preview */}
             <RequestAttachmentsViewer
               title="Documentos del Paciente"
@@ -642,7 +871,11 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
             <div className="bg-white rounded-2xl border border-teal-200 shadow-sm overflow-hidden">
               <div className="px-6 py-4 bg-gradient-to-r from-teal-700 to-teal-900">
                 <h2 className="text-sm font-bold text-white uppercase tracking-wider">Gestión de Estado</h2>
-                <p className="text-teal-200 text-xs mt-0.5">El paciente será notificado por correo y WhatsApp al responder</p>
+                <p className="text-teal-200 text-xs mt-0.5">
+                  {instModules.whatsapp
+                    ? 'El paciente será notificado por correo y WhatsApp al responder'
+                    : 'El paciente será notificado por correo electrónico al responder'}
+                </p>
               </div>
               <div className="px-6 py-5">
                 <StatusManagementForm
@@ -650,6 +883,14 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
                   templates={templates}
                   currentStatus={request.status}
                   defaultService={servicio}
+                  enableAppointments={instModules.appointments}
+                  requestId={request.id}
+                  enableClinicalAudit={instModules.clinical_history_audit}
+                  auditStatus={currentAuditStatus}
+                  auditAuthorizedScope={(requestRaw as any).audit_authorized_scope || null}
+                  enableHybridDelivery={instModules.hybrid_delivery}
+                  hybridThresholdMB={instModuleSettings.hybrid_threshold_mb}
+                  deliveryLinkExpiryDays={instModuleSettings.delivery_link_expiry_days}
                   requestData={{
                     patientName: fullName,
                     radicado: request.radicado,

@@ -17,14 +17,24 @@ import {
   Upload,
   X,
   Sparkles,
+  ShieldCheck,
+  AlertTriangle,
+  Link2,
+  Paperclip,
 } from 'lucide-react'
 import type { ResponseTemplate } from '@/app/admin/settings/template-actions'
 import { CatalogManager } from './catalog-manager'
 import type { Doctor, Specialty } from '@/app/admin/requests/catalog-actions'
 import type { Branch } from '@/app/admin/requests/branches-actions'
+import {
+  evaluateHybridDelivery,
+  validateDocumentalDelivery,
+  formatBytes,
+  type AuditStatus,
+} from '@/lib/clinical-audit'
 
 interface Props {
-  action: (fd: FormData) => void
+  action: (fd: FormData) => Promise<{ success?: boolean; error?: string } | void> | void
   templates: ResponseTemplate[]
   currentStatus: string
   defaultService?: string | null
@@ -37,6 +47,14 @@ interface Props {
   doctors: Doctor[]
   specialties: Specialty[]
   branches: Branch[]
+  enableAppointments?: boolean
+  requestId?: string
+  enableClinicalAudit?: boolean
+  auditStatus?: AuditStatus
+  auditAuthorizedScope?: string | null
+  enableHybridDelivery?: boolean
+  hybridThresholdMB?: number
+  deliveryLinkExpiryDays?: number
 }
 
 export function StatusManagementForm({
@@ -48,6 +66,14 @@ export function StatusManagementForm({
   doctors,
   specialties,
   branches,
+  enableAppointments = true,
+  requestId,
+  enableClinicalAudit = false,
+  auditStatus = 'not_required',
+  auditAuthorizedScope = null,
+  enableHybridDelivery = false,
+  hybridThresholdMB = 8,
+  deliveryLinkExpiryDays = 15,
 }: Props) {
   // Match initial specialty automatically if the requested service matches a configured specialty
   const matchedSpecialty = defaultService
@@ -66,6 +92,10 @@ export function StatusManagementForm({
   const [apptBranchAddress, setApptBranchAddress] = useState('')
   const [apptBranchId, setApptBranchId]           = useState('')
   const [selectedFiles, setSelectedFiles]         = useState<File[]>([])
+  const [directWithoutAudit, setDirectWithoutAudit] = useState(false)
+  const [directReason, setDirectReason]           = useState('')
+  const [formError, setFormError]                 = useState<string | null>(null)
+  const [uploadProgress, setUploadProgress]       = useState<string | null>(null)
   const [done, setDone]                           = useState(false)
   const [isLoading, setIsLoading]                 = useState(false)
   const [isTakingLong, setIsTakingLong]           = useState(false)
@@ -74,6 +104,12 @@ export function StatusManagementForm({
   const formRef      = useRef<HTMLFormElement>(null)
 
   const hasAppointment = !!(apptDate && apptTime)
+  const hybridEval = evaluateHybridDelivery(selectedFiles, hybridThresholdMB, enableHybridDelivery)
+  const needsAuditOrDirect =
+    enableClinicalAudit &&
+    auditStatus !== 'approved_total' &&
+    auditStatus !== 'approved_partial' &&
+    auditStatus !== 'denied'
 
   const maybeAutoSwitchToResponded = () => {
     if (status === 'received') {
@@ -149,6 +185,22 @@ export function StatusManagementForm({
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault()
     if (isLoading) return
+    setFormError(null)
+
+    // Validación de gobernanza de Auditoría HC / Gestión Documental
+    const deliveryCheck = validateDocumentalDelivery({
+      auditModuleEnabled: enableClinicalAudit,
+      auditStatus,
+      newStatus: status,
+      hasAttachments: selectedFiles.length > 0,
+      directWithoutAudit,
+      directReason,
+    })
+
+    if (!deliveryCheck.allowed) {
+      setFormError(deliveryCheck.error || 'Acción bloqueada por las reglas de auditoría.')
+      return
+    }
 
     const fd = new FormData()
     fd.set('status',              status)
@@ -159,31 +211,98 @@ export function StatusManagementForm({
     fd.set('appt_specialty',      apptSpecialty === 'none' ? '' : apptSpecialty)
     fd.set('appt_branch_name',    apptBranch)
     fd.set('appt_branch_address', apptBranchAddress)
-
-    for (const file of selectedFiles) {
-      fd.append('attachments', file)
-    }
+    fd.set('direct_without_audit', directWithoutAudit ? 'true' : 'false')
+    fd.set('direct_delivery_reason', directReason.trim())
 
     setIsLoading(true)
     setIsTakingLong(false)
+    setUploadProgress(null)
 
-    const longTimer = setTimeout(() => setIsTakingLong(true), 2000)
+    const longTimer = setTimeout(() => setIsTakingLong(true), 2500)
 
     try {
-      await (action as (fd: FormData) => Promise<void>)(fd)
+      // Si Entrega Híbrida está activa y hay archivos, subir directo a MinIO vía Presigned PUT
+      // para soportar Historias Clínicas pesadas (10-100 MB) sin chocar con el límite 4.5 MB de Vercel
+      if (enableHybridDelivery && requestId && selectedFiles.length > 0) {
+        setUploadProgress(`Autorizando subida segura de ${selectedFiles.length} archivo(s)...`)
+        const presignRes = await fetch('/api/admin/requests/presign', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            requestId,
+            files: selectedFiles.map((f, idx) => ({
+              id: String(idx),
+              name: f.name,
+              type: f.type || 'application/pdf',
+              size: f.size,
+            })),
+          }),
+        })
+
+        const presignData = await presignRes.json()
+        if (!presignRes.ok || !presignData.success) {
+          throw new Error(presignData.error || 'No se pudo autorizar la subida directa a MinIO.')
+        }
+
+        const preUploaded: Array<{
+          key: string
+          fileName: string
+          fileType: string
+          fileSize: number
+        }> = []
+
+        for (let i = 0; i < presignData.files.length; i++) {
+          const item = presignData.files[i]
+          const rawFile = selectedFiles[i]
+          setUploadProgress(`Subiendo a MinIO (${i + 1}/${selectedFiles.length}): ${rawFile.name}...`)
+          const putRes = await fetch(item.uploadUrl, {
+            method: 'PUT',
+            headers: { 'Content-Type': item.fileType },
+            body: rawFile,
+          })
+          if (!putRes.ok) {
+            throw new Error(`Fallo al subir "${rawFile.name}" al almacenamiento seguro MinIO.`)
+          }
+          preUploaded.push({
+            key: item.key,
+            fileName: item.fileName,
+            fileType: item.fileType,
+            fileSize: item.fileSize,
+          })
+        }
+
+        fd.set('pre_uploaded_attachments', JSON.stringify(preUploaded))
+        setUploadProgress('Registrando entrega y enviando notificación...')
+      } else {
+        for (const file of selectedFiles) {
+          fd.append('attachments', file)
+        }
+      }
+
+      const res = await (action as (fd: FormData) => Promise<{ success?: boolean; error?: string } | void>)(fd)
+      if (res && typeof res === 'object' && res.error) {
+        setFormError(res.error)
+        return
+      }
       setDone(true)
       setSelectedFiles([])
       setAutoSwitched(false)
+      setDirectWithoutAudit(false)
+      setDirectReason('')
       setTimeout(() => setDone(false), 3000)
+    } catch (err: any) {
+      setFormError(err?.message || 'Ocurrió un error al procesar el envío.')
     } finally {
       clearTimeout(longTimer)
       setIsLoading(false)
       setIsTakingLong(false)
+      setUploadProgress(null)
     }
   }
 
   const submitLabel = () => {
     if (isLoading) {
+      if (uploadProgress) return uploadProgress
       if (isTakingLong) return 'Enviando... por favor espere'
       return hasAppointment
         ? 'Guardando cita y notificando...'
@@ -191,6 +310,9 @@ export function StatusManagementForm({
     }
     if (done) {
       return hasAppointment ? '¡Cita asignada y notificada!' : '¡Guardado y notificado!'
+    }
+    if (enableHybridDelivery && hybridEval.mode === 'secure_link') {
+      return 'Emitir Enlace Seguro y Notificar'
     }
     return hasAppointment ? 'Guardar Cita y Notificar' : 'Guardar y Notificar'
   }
@@ -228,7 +350,9 @@ export function StatusManagementForm({
         </Select>
       </div>
 
-      {/* ── 1. Appointment toggle ─────────────────────────────────────────── */}
+      {/* ── 1. Appointment toggle (only when appointments module is enabled) ─ */}
+      {enableAppointments && (
+      <>
       <button
         type="button"
         onClick={() => setShowAppt(!showAppt)}
@@ -332,6 +456,8 @@ export function StatusManagementForm({
           )}
         </div>
       )}
+      </>
+      )}
 
       {/* ── 2. Template picker ────────────────────────────────────────────── */}
       {templates.length > 0 && (
@@ -378,13 +504,15 @@ export function StatusManagementForm({
       {/* ── 4. Modern File Attachments Picker ─────────────────────────────── */}
       <div className="space-y-2">
         <Label className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
-          Adjuntar Archivos de Respuesta (PDF / Imágenes)
+          {enableHybridDelivery
+            ? 'Documentos de Respuesta (PDF / HC hasta 100 MB)'
+            : 'Adjuntar Archivos de Respuesta (PDF / Imágenes)'}
         </Label>
         <input
           ref={fileInputRef}
           type="file"
           multiple
-          accept=".pdf,image/*"
+          accept=".pdf,image/*,.zip,.docx"
           onChange={handleFilesSelected}
           className="hidden"
         />
@@ -409,7 +537,7 @@ export function StatusManagementForm({
                 </span>
                 <div className="flex items-center gap-1.5 shrink-0">
                   <span className="text-[10px] text-teal-600">
-                    {(file.size / 1024).toFixed(0)} KB
+                    {formatBytes(file.size)}
                   </span>
                   <button
                     type="button"
@@ -422,9 +550,95 @@ export function StatusManagementForm({
                 </div>
               </div>
             ))}
+
+            {/* Indicador automático de Entrega Híbrida */}
+            {enableHybridDelivery && (
+              <div
+                className={`rounded-xl border px-3 py-2 text-[11px] font-medium flex items-start gap-2 ${
+                  hybridEval.mode === 'secure_link'
+                    ? 'bg-sky-50 border-sky-200 text-sky-900'
+                    : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                }`}
+              >
+                {hybridEval.mode === 'secure_link' ? (
+                  <>
+                    <Link2 className="w-3.5 h-3.5 text-sky-600 shrink-0 mt-0.5" />
+                    <span>
+                      <strong>Entrega Híbrida → Enlace Seguro MinIO:</strong> {formatBytes(hybridEval.totalBytes)} (≥ {hybridThresholdMB} MB). Se enviará un enlace cifrado vigente por {deliveryLinkExpiryDays} días.
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <Paperclip className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                    <span>
+                      <strong>Entrega Híbrida → Adjunto en Correo:</strong> {formatBytes(hybridEval.totalBytes)} ({'<'} {hybridThresholdMB} MB). Se adjuntará directo en el correo Brevo.
+                    </span>
+                  </>
+                )}
+              </div>
+            )}
           </div>
         )}
       </div>
+
+      {/* ── 5. Gobernanza de Auditoría HC / Envío Directo por Gestión Documental ─ */}
+      {enableClinicalAudit && (
+        <div className="space-y-2">
+          {auditStatus === 'approved_total' && (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11px] text-emerald-800 flex items-center gap-2 font-medium">
+              <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>Aprobación Total del Auditor — Autorizada para envío por Gestión Documental.</span>
+            </div>
+          )}
+          {auditStatus === 'approved_partial' && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900 space-y-1">
+              <p className="font-bold flex items-center gap-1.5">
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                Aprobación Parcial del Auditor
+              </p>
+              {auditAuthorizedScope && <p className="leading-snug">Enviar solo: {auditAuthorizedScope}</p>}
+            </div>
+          )}
+          {auditStatus === 'denied' && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] text-rose-800 flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <span>Negada por Auditoría — solo se permite notificar la respuesta de negativa (sin adjuntar historia clínica).</span>
+            </div>
+          )}
+          {needsAuditOrDirect && (
+            <div className="rounded-xl border border-purple-200 bg-purple-50/60 p-3 space-y-2">
+              <label className="flex items-start gap-2 text-xs font-semibold text-purple-950 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={directWithoutAudit}
+                  onChange={e => setDirectWithoutAudit(e.target.checked)}
+                  className="mt-0.5"
+                />
+                <span>Envío directo por Gestión Documental (sin auditoría previa)</span>
+              </label>
+              {directWithoutAudit ? (
+                <Input
+                  value={directReason}
+                  onChange={e => setDirectReason(e.target.value)}
+                  placeholder="Motivo / protocolo (ej: Titular verificado en ventanilla) *"
+                  className="h-8 text-xs bg-white border-purple-200"
+                />
+              ) : (
+                <p className="text-[11px] text-purple-800/80 leading-snug">
+                  Para responder o enviar documentos debes esperar aprobación del Auditor o activar el envío directo según protocolo interno.
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {formError && (
+        <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs text-rose-800 font-medium flex items-start gap-2">
+          <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+          <span>{formError}</span>
+        </div>
+      )}
 
       {/* Submit button */}
       <Button

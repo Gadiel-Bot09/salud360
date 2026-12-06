@@ -15,12 +15,14 @@ import {
   fetchReportsHubSummary,
 } from './actions'
 import { fetchCircular1552Report } from './circular1552-actions'
+import { fetchClinicalAuditReport } from './audit-metrics-actions'
 import { ReportsHub, type ReportModuleId, type AnalyticsBundle, type DailyBundle } from '@/components/admin/reports-hub'
+import { getCurrentInstitutionModuleContext } from '@/lib/modules-server'
 import { BarChart2 } from 'lucide-react'
 
 export const dynamic = 'force-dynamic'
 
-const VALID_REPORTS: ReportModuleId[] = ['analytics', 'received', 'daily', 'circular1552']
+const VALID_REPORTS: ReportModuleId[] = ['analytics', 'received', 'daily', 'circular1552', 'clinical_audit']
 
 async function loadAnalyticsBundle(from?: string, to?: string): Promise<AnalyticsBundle> {
   const [byInstitution, byType, byUser, sla, trend, criticals, attendance] = await Promise.all([
@@ -49,19 +51,29 @@ export default async function ReportsPage({
 }: {
   searchParams?: { report?: string }
 }) {
+  const moduleCtx = await getCurrentInstitutionModuleContext()
+  const enableCircular1552 = moduleCtx.modules.circular1552
+  const enableClinicalAudit = moduleCtx.modules.clinical_history_audit
+  const allowedReports: ReportModuleId[] = VALID_REPORTS.filter(r => {
+    if (r === 'circular1552') return enableCircular1552
+    if (r === 'clinical_audit') return enableClinicalAudit
+    return true
+  })
+
   const requested = searchParams?.report as ReportModuleId | undefined
-  const activeReport: ReportModuleId = requested && VALID_REPORTS.includes(requested)
+  const activeReport: ReportModuleId = requested && allowedReports.includes(requested)
     ? requested
     : 'analytics'
 
   // Carga inteligente en servidor:
   // Solo se consulta el resumen ligero de badges + el reporte activo seleccionado.
   // Los demás reportes se cargan bajo demanda al seleccionarlos en el hub.
-  const [summary, initialAnalytics, initialReceived, initialDaily] = await Promise.all([
+  const [summary, initialAnalytics, initialReceived, initialDaily, initialClinicalAudit] = await Promise.all([
     fetchReportsHubSummary(),
-    activeReport === 'analytics' ? loadAnalyticsBundle() : Promise.resolve(null),
-    activeReport === 'received'  ? fetchReceivedRequestsReport() : Promise.resolve(null),
-    activeReport === 'daily'     ? loadDailyBundle() : Promise.resolve(null),
+    activeReport === 'analytics'      ? loadAnalyticsBundle() : Promise.resolve(null),
+    activeReport === 'received'       ? fetchReceivedRequestsReport() : Promise.resolve(null),
+    activeReport === 'daily'          ? loadDailyBundle() : Promise.resolve(null),
+    activeReport === 'clinical_audit' ? fetchClinicalAuditReport() : Promise.resolve(null),
   ])
 
   async function onLoadAnalytics(from: string, to: string) {
@@ -99,6 +111,11 @@ export default async function ReportsPage({
     return fetchCircular1552Report(from || undefined, to || undefined)
   }
 
+  async function onLoadClinicalAudit(from: string, to: string) {
+    'use server'
+    return fetchClinicalAuditReport(from || undefined, to || undefined)
+  }
+
   return (
     <div className="p-6 md:p-8 space-y-6 max-w-[1600px] mx-auto">
       {/* Page Header */}
@@ -123,16 +140,20 @@ export default async function ReportsPage({
       {/* Modular Reports Hub (1 reporte activo a la vez + carga bajo demanda) */}
       <ReportsHub
         initialReport={activeReport}
+        enableCircular1552={enableCircular1552}
+        enableClinicalAudit={enableClinicalAudit}
         summary={summary}
         initialAnalytics={initialAnalytics}
         initialReceived={initialReceived}
         initialDaily={initialDaily}
+        initialClinicalAudit={initialClinicalAudit}
         onLoadAnalytics={onLoadAnalytics}
         onFetchDetail={onFetchDetail}
         onFetchAttDetail={onFetchAttDetail}
         onLoadReceived={onLoadReceived}
         onLoadDaily={onLoadDaily}
         onFetchCircular={onFetchCircular}
+        onLoadClinicalAudit={onLoadClinicalAudit}
       />
     </div>
   )

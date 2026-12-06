@@ -12,14 +12,19 @@ import { Checkbox } from '@/components/ui/checkbox'
 const AVAILABLE_PERMISSIONS = [
   { id: 'requests.view', label: 'Ver Solicitudes' },
   { id: 'requests.edit', label: 'Editar/Responder Solicitudes' },
+  { id: 'audit.assign', label: 'Asignar Solicitudes a Auditoría HC' },
+  { id: 'audit.decide', label: 'Dictaminar Auditoría HC (Total / Parcial / Negar)' },
+  { id: 'documental.deliver', label: 'Gestión Documental (Entrega con o sin Auditoría)' },
   { id: 'appointments.view', label: 'Ver Agenda de Citas' },
   { id: 'appointments.edit', label: 'Marcar Asistencia a Citas' },
   { id: 'reports.view', label: 'Ver Reportes y Métricas' },
   { id: 'forms.manage', label: 'Modificar Formularios' },
+  { id: 'templates.manage', label: 'Gestionar Plantillas Legales' },
   { id: 'users.manage', label: 'Gestionar Usuarios' },
   { id: 'roles.manage', label: 'Gestionar Roles' },
   { id: 'settings.manage', label: 'Configuración de Institución' },
   { id: 'whatsapp_logs.view', label: 'Ver Registros de WhatsApp' },
+  { id: 'whatsapp.manage', label: 'Gestionar Conexión WhatsApp' },
 ]
 
 export function RoleForm({ institutionId }: { institutionId: string | null }) {

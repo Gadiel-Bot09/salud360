@@ -1,0 +1,330 @@
+import { differenceInDays, differenceInMinutes, startOfDay } from 'date-fns'
+import { normalizeAuditStatus, type AuditStatus } from '@/lib/clinical-audit'
+
+export interface RawAuditRequestRow {
+  id: string
+  radicado: string
+  type: string
+  status: string
+  created_at: string
+  updated_at?: string | null
+  patient_document_number?: string | null
+  patient_data_json?: Record<string, any> | null
+  audit_status?: string | null
+  assigned_auditor_id?: string | null
+  audit_assigned_at?: string | null
+  audit_decided_at?: string | null
+  direct_delivery_without_audit?: boolean | null
+  delivered_at?: string | null
+}
+
+export interface RawDeliveryLinkMetricRow {
+  id: string
+  request_id: string
+  total_size_bytes: number
+  download_count: number
+  revoked: boolean
+}
+
+export interface AuditExecutiveSummary {
+  totalRequests: number
+  openRequests: number
+  deliveredRequests: number
+  inAuditCount: number
+  unassignedOpenCount: number
+  approvedTotalCount: number
+  approvedPartialCount: number
+  deniedCount: number
+  directDeliveryCount: number
+  criticalCount: number
+  slaAlertDays: number
+  avgAuditHours: number | null
+  avgDeliveryHours: number | null
+  approvalRatePercent: number
+  secureLinksCount: number
+  totalSecureDownloads: number
+  totalSecureBytes: number
+}
+
+export interface AuditorProductivityRow {
+  auditorId: string
+  auditorName: string
+  totalAssigned: number
+  inProgress: number
+  approvedTotal: number
+  approvedPartial: number
+  denied: number
+  decidedCount: number
+  approvalRatePercent: number
+  avgDecisionHours: number | null
+}
+
+export interface ApplicantTypeBreakdownRow {
+  applicantType: string
+  total: number
+  open: number
+  critical: number
+  approvedTotal: number
+  approvedPartial: number
+  denied: number
+  directDeliveries: number
+}
+
+export interface SlaWatchlistRow {
+  id: string
+  radicado: string
+  patientName: string
+  patientDocument: string
+  applicantType: string
+  auditStatus: AuditStatus
+  assignedAuditorName: string
+  createdAt: string
+  daysOpen: number
+  severity: 'critical' | 'warning' | 'ok'
+}
+
+export interface ClinicalAuditReportBundle {
+  summary: AuditExecutiveSummary
+  byAuditor: AuditorProductivityRow[]
+  byApplicantType: ApplicantTypeBreakdownRow[]
+  slaWatchlist: SlaWatchlistRow[]
+  migrationMissing?: boolean
+}
+
+function round1(val: number): number {
+  return Math.round(val * 10) / 10
+}
+
+/**
+ * Calcula todos los KPIs de Auditoría Médica/Legal, Gestión Documental,
+ * Entrega Híbrida y Semáforo SLA de forma pura y determinística.
+ */
+export function computeClinicalAuditReport(params: {
+  requests: RawAuditRequestRow[]
+  deliveryLinks: RawDeliveryLinkMetricRow[]
+  userNameMap: Record<string, string>
+  slaAlertDays?: number
+  now?: Date
+}): ClinicalAuditReportBundle {
+  const slaAlertDays = Math.max(1, params.slaAlertDays || 5)
+  const now = params.now || new Date()
+  const todayStart = startOfDay(now)
+
+  let openRequests = 0
+  let deliveredRequests = 0
+  let inAuditCount = 0
+  let unassignedOpenCount = 0
+  let approvedTotalCount = 0
+  let approvedPartialCount = 0
+  let deniedCount = 0
+  let directDeliveryCount = 0
+  let criticalCount = 0
+
+  const auditDurationHours: number[] = []
+  const deliveryDurationHours: number[] = []
+
+  const auditorMap = new Map<
+    string,
+    {
+      auditorId: string
+      auditorName: string
+      totalAssigned: number
+      inProgress: number
+      approvedTotal: number
+      approvedPartial: number
+      denied: number
+      decisionHours: number[]
+    }
+  >()
+
+  const applicantMap = new Map<string, ApplicantTypeBreakdownRow>()
+  const slaWatchlist: SlaWatchlistRow[] = []
+
+  for (const r of params.requests) {
+    const auditStatus = normalizeAuditStatus(r.audit_status)
+    const isDelivered = Boolean(r.delivered_at) || r.status === 'responded' || r.status === 'closed'
+    const isOpen = !isDelivered
+    const createdDate = new Date(r.created_at)
+    const daysOpen = Math.max(0, differenceInDays(todayStart, startOfDay(createdDate)))
+
+    if (isOpen) {
+      openRequests++
+      if (auditStatus === 'not_required' || auditStatus === 'pending_assignment') {
+        unassignedOpenCount++
+      }
+      if (daysOpen >= slaAlertDays) {
+        criticalCount++
+      }
+    } else {
+      deliveredRequests++
+      const endTs = r.delivered_at ? new Date(r.delivered_at) : (r.updated_at ? new Date(r.updated_at) : null)
+      if (endTs && endTs.getTime() >= createdDate.getTime()) {
+        const hrs = differenceInMinutes(endTs, createdDate) / 60
+        deliveryDurationHours.push(hrs)
+      }
+    }
+
+    if (auditStatus === 'in_audit') inAuditCount++
+    if (auditStatus === 'approved_total') approvedTotalCount++
+    if (auditStatus === 'approved_partial') approvedPartialCount++
+    if (auditStatus === 'denied') deniedCount++
+    if (r.direct_delivery_without_audit) directDeliveryCount++
+
+    // Tiempo de dictamen de auditoría (desde asignación hasta dictamen)
+    let decisionHrs: number | null = null
+    if (r.audit_assigned_at && r.audit_decided_at) {
+      const aStart = new Date(r.audit_assigned_at)
+      const aEnd = new Date(r.audit_decided_at)
+      if (aEnd.getTime() >= aStart.getTime()) {
+        decisionHrs = differenceInMinutes(aEnd, aStart) / 60
+        auditDurationHours.push(decisionHrs)
+      }
+    }
+
+    // Productividad por Auditor
+    if (r.assigned_auditor_id) {
+      const uid = r.assigned_auditor_id
+      let entry = auditorMap.get(uid)
+      if (!entry) {
+        entry = {
+          auditorId: uid,
+          auditorName: params.userNameMap[uid] || 'Auditor',
+          totalAssigned: 0,
+          inProgress: 0,
+          approvedTotal: 0,
+          approvedPartial: 0,
+          denied: 0,
+          decisionHours: [],
+        }
+        auditorMap.set(uid, entry)
+      }
+      entry.totalAssigned++
+      if (auditStatus === 'in_audit') entry.inProgress++
+      if (auditStatus === 'approved_total') entry.approvedTotal++
+      if (auditStatus === 'approved_partial') entry.approvedPartial++
+      if (auditStatus === 'denied') entry.denied++
+      if (decisionHrs !== null) entry.decisionHours.push(decisionHrs)
+    }
+
+    // Desglose por Tipo de Solicitante (Titular / Tercero / Fallecido / Menor)
+    const pJson = (r.patient_data_json || {}) as Record<string, any>
+    const applicantType = (pJson['Tipo de Solicitante'] || 'No especificado').toString().trim() || 'No especificado'
+    let appEntry = applicantMap.get(applicantType)
+    if (!appEntry) {
+      appEntry = {
+        applicantType,
+        total: 0,
+        open: 0,
+        critical: 0,
+        approvedTotal: 0,
+        approvedPartial: 0,
+        denied: 0,
+        directDeliveries: 0,
+      }
+      applicantMap.set(applicantType, appEntry)
+    }
+    appEntry.total++
+    if (isOpen) {
+      appEntry.open++
+      if (daysOpen >= slaAlertDays) appEntry.critical++
+    }
+    if (auditStatus === 'approved_total') appEntry.approvedTotal++
+    if (auditStatus === 'approved_partial') appEntry.approvedPartial++
+    if (auditStatus === 'denied') appEntry.denied++
+    if (r.direct_delivery_without_audit) appEntry.directDeliveries++
+
+    // Watchlist de pendientes con semáforo SLA
+    if (isOpen) {
+      const severity: SlaWatchlistRow['severity'] =
+        daysOpen >= slaAlertDays
+          ? 'critical'
+          : daysOpen >= Math.max(2, slaAlertDays - 2)
+          ? 'warning'
+          : 'ok'
+
+      slaWatchlist.push({
+        id: r.id,
+        radicado: r.radicado,
+        patientName: pJson.fullName || pJson['Nombre Completo'] || 'Sin nombre',
+        patientDocument: r.patient_document_number || '—',
+        applicantType,
+        auditStatus,
+        assignedAuditorName: r.assigned_auditor_id
+          ? (params.userNameMap[r.assigned_auditor_id] || 'Auditor')
+          : 'Sin asignar',
+        createdAt: r.created_at,
+        daysOpen,
+        severity,
+      })
+    }
+  }
+
+  const totalDecided = approvedTotalCount + approvedPartialCount + deniedCount
+  const approvalRatePercent =
+    totalDecided > 0 ? Math.round(((approvedTotalCount + approvedPartialCount) / totalDecided) * 100) : 0
+
+  const avgAuditHours =
+    auditDurationHours.length > 0
+      ? round1(auditDurationHours.reduce((a, b) => a + b, 0) / auditDurationHours.length)
+      : null
+
+  const avgDeliveryHours =
+    deliveryDurationHours.length > 0
+      ? round1(deliveryDurationHours.reduce((a, b) => a + b, 0) / deliveryDurationHours.length)
+      : null
+
+  const activeLinks = params.deliveryLinks.filter(l => !l.revoked)
+  const totalSecureDownloads = params.deliveryLinks.reduce((s, l) => s + (l.download_count || 0), 0)
+  const totalSecureBytes = params.deliveryLinks.reduce((s, l) => s + (l.total_size_bytes || 0), 0)
+
+  const byAuditor: AuditorProductivityRow[] = Array.from(auditorMap.values())
+    .map(a => {
+      const decided = a.approvedTotal + a.approvedPartial + a.denied
+      return {
+        auditorId: a.auditorId,
+        auditorName: a.auditorName,
+        totalAssigned: a.totalAssigned,
+        inProgress: a.inProgress,
+        approvedTotal: a.approvedTotal,
+        approvedPartial: a.approvedPartial,
+        denied: a.denied,
+        decidedCount: decided,
+        approvalRatePercent: decided > 0 ? Math.round(((a.approvedTotal + a.approvedPartial) / decided) * 100) : 0,
+        avgDecisionHours:
+          a.decisionHours.length > 0
+            ? round1(a.decisionHours.reduce((x, y) => x + y, 0) / a.decisionHours.length)
+            : null,
+      }
+    })
+    .sort((a, b) => b.totalAssigned - a.totalAssigned)
+
+  const byApplicantType = Array.from(applicantMap.values()).sort((a, b) => b.total - a.total)
+
+  // Ordenar watchlist por mayor antigüedad primero
+  slaWatchlist.sort((a, b) => b.daysOpen - a.daysOpen)
+
+  return {
+    summary: {
+      totalRequests: params.requests.length,
+      openRequests,
+      deliveredRequests,
+      inAuditCount,
+      unassignedOpenCount,
+      approvedTotalCount,
+      approvedPartialCount,
+      deniedCount,
+      directDeliveryCount,
+      criticalCount,
+      slaAlertDays,
+      avgAuditHours,
+      avgDeliveryHours,
+      approvalRatePercent,
+      secureLinksCount: activeLinks.length,
+      totalSecureDownloads,
+      totalSecureBytes,
+    },
+    byAuditor,
+    byApplicantType,
+    slaWatchlist,
+  }
+}

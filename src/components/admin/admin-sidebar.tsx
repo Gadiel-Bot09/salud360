@@ -19,6 +19,7 @@ import {
   Settings,
   PanelLeftClose,
   PanelLeftOpen,
+  ClipboardCheck,
 } from 'lucide-react'
 import { UserMenu } from '@/components/admin/user-menu'
 import { SidebarChristmasDecor, SantaHatIcon } from '@/components/admin/sidebar-christmas-decor'
@@ -26,6 +27,7 @@ import type { ActiveSeasonalTheme } from '@/lib/seasonal-theme'
 
 export interface SidebarPermissions {
   requestsView: boolean
+  clinicalAuditView?: boolean
   appointmentsView: boolean
   reportsView: boolean
   whatsappLogsView: boolean
@@ -41,6 +43,7 @@ export interface SidebarPermissions {
 interface AdminSidebarProps {
   permissions: SidebarPermissions
   pendingAppointmentsCount: number
+  pendingAuditCount?: number
   seasonalTheme: ActiveSeasonalTheme
   institutionName?: string | null
   isSuperAdmin: boolean
@@ -70,6 +73,7 @@ interface NavGroup {
 export function AdminSidebar({
   permissions,
   pendingAppointmentsCount,
+  pendingAuditCount = 0,
   seasonalTheme,
   institutionName,
   isSuperAdmin,
@@ -114,6 +118,14 @@ export function AdminSidebar({
           icon: Inbox,
           iconColor: 'text-sky-400',
           visible: permissions.requestsView,
+        },
+        {
+          href: '/admin/audit',
+          label: 'Auditoría HC',
+          icon: ClipboardCheck,
+          iconColor: 'text-purple-400',
+          badge: pendingAuditCount > 0 ? pendingAuditCount : undefined,
+          visible: Boolean(permissions.clinicalAuditView),
         },
         {
           href: '/admin/appointments',

@@ -2,6 +2,8 @@ import { createClient } from '@/lib/supabase/server'
 import { MessageSquare, AlertTriangle, Globe2, Building } from 'lucide-react'
 import { redirect } from 'next/navigation'
 import { WhatsAppLogsTable } from '@/components/admin/whatsapp-logs-table'
+import { resolveInstitutionModules } from '@/lib/modules'
+import { ModuleDisabledState } from '@/components/admin/module-disabled-state'
 
 export const dynamic = 'force-dynamic'
 
@@ -13,13 +15,28 @@ export default async function WhatsAppLogsPage() {
 
     const { data: userProfile } = await supabase
         .from('users')
-        .select('role_id, institution_id, roles(name, permissions), institutions(name)')
+        .select('role_id, institution_id, roles(name, permissions), institutions(name, settings_json)')
         .eq('id', user.id)
         .single()
 
     const permissions = (userProfile?.roles as any)?.permissions || []
     const isSuperAdmin = (userProfile?.roles as any)?.name === 'Super Admin'
     const hasPermission = isSuperAdmin || permissions.includes('whatsapp_logs.view') || permissions.includes('*')
+
+    const isGlobalSuperAdmin = isSuperAdmin && !userProfile?.institution_id
+    const instModules = isGlobalSuperAdmin
+        ? null
+        : resolveInstitutionModules((userProfile?.institutions as any)?.settings_json)
+
+    if (instModules && !instModules.whatsapp) {
+        return (
+            <ModuleDisabledState
+                moduleName="Módulo de WhatsApp"
+                description="La integración de WhatsApp no está habilitada para esta institución."
+                isSuperAdmin={isSuperAdmin}
+            />
+        )
+    }
 
     if (!hasPermission) {
         return (

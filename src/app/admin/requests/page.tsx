@@ -1,6 +1,7 @@
 import { createClient } from '@/lib/supabase/server'
 import { RequestsTable } from '@/components/admin/requests-table'
 import { Inbox, Globe2, Building, Stethoscope } from 'lucide-react'
+import { resolveInstitutionModules } from '@/lib/modules'
 
 export const dynamic = 'force-dynamic'
 
@@ -11,7 +12,7 @@ export default async function RequestsPage() {
     const { data: { user } } = await supabase.auth.getUser()
     const { data: userProfile } = await supabase
         .from('users')
-        .select('role_id, institution_id, roles(name), institutions(name, slug)')
+        .select('role_id, institution_id, roles(name), institutions(name, slug, settings_json)')
         .eq('id', user?.id ?? '')
         .single()
 
@@ -19,6 +20,7 @@ export default async function RequestsPage() {
     const isGlobal = profile?.roles?.name === 'Super Admin'
     const institutionName = (userProfile?.institutions as any)?.name || ''
     const institutionSlug = (userProfile?.institutions as any)?.slug || ''
+    const instModules = resolveInstitutionModules((userProfile?.institutions as any)?.settings_json)
 
     // Fetch requests with attachments and history for Gestor column
     const { data: requests, error } = await supabase
@@ -51,7 +53,7 @@ export default async function RequestsPage() {
         }
     })
 
-    const presencialUrl = institutionSlug
+    const presencialUrl = institutionSlug && instModules.presencial_channel
         ? `/portal/${institutionSlug}?canal=presencial`
         : null
 

@@ -267,6 +267,13 @@ export async function sendEmailConfirmation(
   return sendEmail({ to: toEmail, subject: `✅ Solicitud Recibida — Radicado ${radicado}`, html, templateName: 'solicitud_recibida' })
 }
 
+export interface SecureDeliveryEmailInfo {
+  url: string
+  expiresAtFormatted: string
+  totalSizeLabel: string
+  fileCount: number
+}
+
 // ═══════════════════════════════════════════════════════════════════════════════
 // 2. ACTUALIZACIÓN DE ESTADO Y RESPUESTAS
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -276,7 +283,8 @@ export async function sendStatusUpdateEmail(
   newStatus: string,
   comment?: string,
   attachments?: Array<{ filename: string; content: Buffer }>,
-  institution?: EmailInstitution | null
+  institution?: EmailInstitution | null,
+  deliveryLink?: SecureDeliveryEmailInfo | null
 ) {
   const primary = institution?.colors?.primary || '#0f766e'
   const secondary = institution?.colors?.secondary || '#0c4a6e'
@@ -289,6 +297,23 @@ export async function sendStatusUpdateEmail(
     escalated:  { label: 'Escalada',    color: '#dc2626', bg: '#fef2f2' },
   }
   const st = statusMap[newStatus] || { label: newStatus, color: primary, bg: '#f8fafc' }
+
+  const secureLinkBlock = deliveryLink
+    ? `
+    <div style="background:linear-gradient(135deg,#f0fdfa 0%,#ecfeff 100%);border:2px solid ${primary};border-radius:16px;padding:24px 22px;margin:0 0 28px 0;text-align:center;">
+      <p style="margin:0 0 6px 0;font-size:11px;color:${primary};text-transform:uppercase;letter-spacing:1.6px;font-weight:800;">🔐 Descarga Segura de Documentos</p>
+      <p style="margin:0 0 16px 0;font-size:14px;color:#334155;line-height:1.6;">
+        Sus documentos (${deliveryLink.fileCount} archivo${deliveryLink.fileCount === 1 ? '' : 's'} · <strong>${deliveryLink.totalSizeLabel}</strong>) están disponibles para descarga cifrada en nuestro portal seguro:
+      </p>
+      <a href="${deliveryLink.url}" style="display:inline-block;background:${primary};color:#ffffff;padding:14px 30px;border-radius:12px;text-decoration:none;font-weight:800;font-size:14px;letter-spacing:0.2px;">
+        Descargar Historia Clínica Segura →
+      </a>
+      <p style="margin:14px 0 0 0;font-size:11px;color:#64748b;">
+        Enlace personal con vigencia hasta el <strong>${deliveryLink.expiresAtFormatted}</strong> (hora Colombia).
+      </p>
+    </div>`
+    : ''
+
   const body = `
     <p style="margin:0 0 18px 0;font-size:15px;color:#334155;line-height:1.6;">Estimado(a) paciente, le informamos que el estado de su radicado <strong style="color:#0f172a;">${radicado}</strong> ha sido actualizado.</p>
     <div style="background:${st.bg};border:2px solid ${st.color}40;border-radius:16px;padding:20px;margin:0 0 28px 0;text-align:center;">
@@ -305,6 +330,7 @@ export async function sendStatusUpdateEmail(
         ${comment.replace(/\n/g, '<br/>')}
       </div>
     </div>` : ''}
+    ${secureLinkBlock}
     <p style="margin:0;color:#64748b;font-size:13px;line-height:1.6;">Atentamente,<br/><strong style="color:#1e293b;font-size:14px;">${instName}</strong></p>
   `
   const html = emailLayout(institution, '💬', 'Respuesta a su Solicitud', `Radicado: ${radicado}`, body)

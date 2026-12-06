@@ -73,6 +73,80 @@ export const DEFAULT_TEMPLATE: FormTemplate = {
   ],
 }
 
+/**
+ * Plantilla base condicional para Clínicas de Historia Clínica (Normativa Colombia:
+ * Resolución 1995/1999, Ley 1581/2012, Sentencia T-158A/08).
+ * Sus etiquetas coinciden 1-a-1 con `CLINICAL_HISTORY_LEGAL_PRESETS`.
+ */
+export const CLINICAL_HISTORY_TEMPLATE: FormTemplate = {
+  version: 2,
+  fields: [
+    { id: 'sys-docType', label: 'Tipo de Identificación', type: 'select', required: true, systemRole: 'documentType', options: ['Cédula de Ciudadanía (CC)', 'Tarjeta de Identidad (TI)', 'Cédula de Extranjería (CE)', 'Registro Civil (RC)', 'Pasaporte (PA)', 'Permiso Especial de Permanencia (PEP)'] },
+    { id: 'sys-docNum', label: 'Número de Identificación', type: 'text', required: true, systemRole: 'documentNumber', placeholder: 'Documento del paciente titular de la historia' },
+    { id: 'sys-name', label: 'Nombre Completo', type: 'text', required: true, systemRole: 'fullName', placeholder: 'Nombre completo del paciente titular' },
+    { id: 'sys-email', label: 'Correo de Notificaciones', type: 'email', required: true, systemRole: 'email', placeholder: 'Correo donde recibirá su historia clínica' },
+    { id: 'sys-phone', label: 'Teléfono de Contacto', type: 'text', required: true, systemRole: 'phone', placeholder: 'Ej: 3001234567' },
+    {
+      id: 'hc-solicitante',
+      label: 'Tipo de Solicitante',
+      type: 'select',
+      required: true,
+      hasConditionalOptions: true,
+      conditionalOptions: [
+        {
+          value: 'Titular (Paciente)',
+          fields: [
+            { id: 'hc-tit-periodo', label: 'Período o Fechas de Atención', type: 'text', required: true, placeholder: 'Ej: Enero 2025 a Marzo 2026 o atención específica' },
+            { id: 'hc-tit-servicio', label: 'Servicio o Área de Atención', type: 'text', required: false, placeholder: 'Ej: Urgencias, Hospitalización, Consulta Externa' },
+            { id: 'hc-tit-cedula', label: 'Copia de Documento de Identidad del Titular', type: 'file', required: true },
+          ],
+        },
+        {
+          value: 'Tercero Autorizado',
+          fields: [
+            { id: 'hc-ter-nombre', label: 'Nombre Completo del Tercero Autorizado', type: 'text', required: true, placeholder: 'Nombres y apellidos de quien solicita' },
+            { id: 'hc-ter-doc', label: 'Documento de Identidad del Tercero', type: 'text', required: true, placeholder: 'Ej: CC 1098765432' },
+            { id: 'hc-ter-vinculo', label: 'Parentesco o Vínculo', type: 'text', required: true, placeholder: 'Ej: Esposo(a), Hijo(a), Apoderado' },
+            { id: 'hc-ter-periodo', label: 'Período o Fechas de Atención', type: 'text', required: true, placeholder: 'Ej: Hospitalización febrero 2026' },
+            { id: 'hc-ter-carta', label: 'Carta de Autorización Firmada por el Titular', type: 'file', required: true },
+            { id: 'hc-ter-cedulas', label: 'Copia de Cédula del Titular y del Tercero', type: 'file', required: true },
+          ],
+        },
+        {
+          value: 'Familiar de Paciente Fallecido',
+          fields: [
+            { id: 'hc-fal-nombre', label: 'Nombre Completo del Familiar Solicitante', type: 'text', required: true, placeholder: 'Nombres y apellidos del solicitante' },
+            { id: 'hc-fal-doc', label: 'Documento de Identidad del Solicitante', type: 'text', required: true, placeholder: 'Ej: CC 1098765432' },
+            { id: 'hc-fal-parentesco', label: 'Parentesco con el Paciente Fallecido', type: 'text', required: true, placeholder: 'Ej: Cónyuge, Hijo(a), Padre/Madre' },
+            { id: 'hc-fal-fecha', label: 'Fecha de Fallecimiento', type: 'date', required: true },
+            { id: 'hc-fal-motivo', label: 'Motivo de la Solicitud', type: 'textarea', required: true, placeholder: 'Indique brevemente el motivo legal o trámite para el cual solicita la historia clínica' },
+            { id: 'hc-fal-defuncion', label: 'Certificado de Defunción', type: 'file', required: true },
+            { id: 'hc-fal-parentesco-doc', label: 'Documento que Acredita Parentesco (Registro Civil / Partida)', type: 'file', required: true },
+            { id: 'hc-fal-cedula', label: 'Copia de Documento del Solicitante', type: 'file', required: true },
+          ],
+        },
+        {
+          value: 'Padre / Representante Legal (Menor de Edad)',
+          fields: [
+            { id: 'hc-men-nombre', label: 'Nombre Completo del Padre / Representante Legal', type: 'text', required: true, placeholder: 'Nombres y apellidos del representante' },
+            { id: 'hc-men-doc', label: 'Documento de Identidad del Representante', type: 'text', required: true, placeholder: 'Ej: CC 1098765432' },
+            { id: 'hc-men-calidad', label: 'Calidad en la que Actúa', type: 'text', required: true, placeholder: 'Ej: Madre, Padre, Tutor legal' },
+            { id: 'hc-men-periodo', label: 'Período o Fechas de Atención', type: 'text', required: true, placeholder: 'Ej: Pediatría / Urgencias 2026' },
+            { id: 'hc-men-rc', label: 'Registro Civil de Nacimiento o Documento de Custodia', type: 'file', required: true },
+            { id: 'hc-men-cedula', label: 'Copia de Documento del Representante Legal', type: 'file', required: true },
+          ],
+        },
+      ],
+    },
+    { id: 'hc-firma', label: 'Firma Digital del Solicitante', type: 'signature', required: true },
+  ],
+  requestTypes: [
+    { id: 'rt-hc-copia', label: 'Solicitud de Copia de Historia Clínica', conditionalFields: [] },
+    { id: 'rt-hc-resumen', label: 'Resumen de Atención / Epicrisis', conditionalFields: [] },
+    { id: 'rt-hc-examenes', label: 'Resultados de Exámenes e Imágenes Diagnósticas', conditionalFields: [] },
+  ],
+}
+
 // ─── Parse old/new format ─────────────────────────────────────────────────────
 
 /**

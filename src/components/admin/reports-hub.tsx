@@ -10,11 +10,14 @@ import {
   CheckCircle2,
   AlertTriangle,
   Sparkles,
+  ShieldCheck,
 } from 'lucide-react'
 import { ReportsDashboard } from '@/components/admin/reports-dashboard'
 import { ReceivedRequestsReport } from '@/components/admin/received-requests-report'
 import { DailyRequestsReport } from '@/components/admin/daily-requests-report'
 import { Circular1552Table } from '@/components/admin/circular1552-table'
+import { ClinicalAuditReport } from '@/components/admin/clinical-audit-report'
+import type { ClinicalAuditReportBundle } from '@/lib/clinical-audit-metrics'
 import type {
   InstitutionReport,
   TypeReport,
@@ -33,7 +36,7 @@ import type {
 } from '@/app/admin/reports/actions'
 import type { Circular1552Row } from '@/app/admin/reports/circular1552-actions'
 
-export type ReportModuleId = 'analytics' | 'received' | 'daily' | 'circular1552'
+export type ReportModuleId = 'analytics' | 'received' | 'daily' | 'circular1552' | 'clinical_audit'
 
 export interface AnalyticsBundle {
   byInstitution: InstitutionReport[]
@@ -53,10 +56,13 @@ export interface DailyBundle {
 
 interface Props {
   initialReport: ReportModuleId
+  enableCircular1552?: boolean
+  enableClinicalAudit?: boolean
   summary: ReportsHubSummary
   initialAnalytics: AnalyticsBundle | null
   initialReceived: ReceivedRequestReportRow[] | null
   initialDaily: DailyBundle | null
+  initialClinicalAudit?: ClinicalAuditReportBundle | null
   // Server Actions
   onLoadAnalytics: (from: string, to: string) => Promise<AnalyticsBundle>
   onFetchDetail: (filterType: 'institution' | 'type' | 'user', filterValue: string, from: string, to: string) => Promise<RequestDetailRow[]>
@@ -64,6 +70,7 @@ interface Props {
   onLoadReceived: (from: string, to: string) => Promise<ReceivedRequestReportRow[]>
   onLoadDaily: (from: string, to: string) => Promise<DailyBundle>
   onFetchCircular: (from: string, to: string) => Promise<Circular1552Row[]>
+  onLoadClinicalAudit?: (from: string, to: string) => Promise<ClinicalAuditReportBundle>
 }
 
 interface ReportCardMeta {
@@ -128,20 +135,36 @@ const REPORT_CATALOG: ReportCardMeta[] = [
     activeBg: 'bg-gradient-to-br from-indigo-50/90 via-white to-white',
     tag: 'Normativo Supersalud',
   },
+  {
+    id: 'clinical_audit',
+    title: 'Auditoría HC e Indicadores SLA',
+    shortTitle: 'Auditoría HC',
+    description: 'Productividad por Auditor, entregas directas Gestión Documental, enlaces MinIO y alertas +5d.',
+    icon: ShieldCheck,
+    accentBg: 'bg-gradient-to-br from-purple-700 to-indigo-700',
+    accentIcon: 'text-white',
+    activeBorder: 'border-purple-600 ring-2 ring-purple-500/25',
+    activeBg: 'bg-gradient-to-br from-purple-50/90 via-white to-white',
+    tag: 'Excel · PDF · SLA',
+  },
 ]
 
 export function ReportsHub({
   initialReport,
+  enableCircular1552 = true,
+  enableClinicalAudit = false,
   summary: initialSummary,
   initialAnalytics,
   initialReceived,
   initialDaily,
+  initialClinicalAudit = null,
   onLoadAnalytics,
   onFetchDetail,
   onFetchAttDetail,
   onLoadReceived,
   onLoadDaily,
   onFetchCircular,
+  onLoadClinicalAudit,
 }: Props) {
   const [activeReport, setActiveReport] = useState<ReportModuleId>(initialReport)
   const [loadingModule, setLoadingModule] = useState<ReportModuleId | null>(null)
@@ -151,6 +174,7 @@ export function ReportsHub({
   const [analyticsData, setAnalyticsData] = useState<AnalyticsBundle | null>(initialAnalytics)
   const [receivedData, setReceivedData] = useState<ReceivedRequestReportRow[] | null>(initialReceived)
   const [dailyData, setDailyData] = useState<DailyBundle | null>(initialDaily)
+  const [clinicalAuditData, setClinicalAuditData] = useState<ClinicalAuditReportBundle | null>(initialClinicalAudit)
 
   const syncUrlParam = (reportId: ReportModuleId) => {
     if (typeof window === 'undefined') return
@@ -192,8 +216,16 @@ export function ReportsHub({
       } finally {
         setLoadingModule(null)
       }
+    } else if (reportId === 'clinical_audit' && !clinicalAuditData && onLoadClinicalAudit) {
+      setLoadingModule('clinical_audit')
+      try {
+        const res = await onLoadClinicalAudit('', '')
+        setClinicalAuditData(res)
+      } finally {
+        setLoadingModule(null)
+      }
     }
-  }, [analyticsData, receivedData, dailyData, onLoadAnalytics, onLoadReceived, onLoadDaily])
+  }, [analyticsData, receivedData, dailyData, clinicalAuditData, onLoadAnalytics, onLoadReceived, onLoadDaily, onLoadClinicalAudit])
 
   // Keep caches & summary synchronized when user refreshes inside a report
   const handleRefreshAnalytics = useCallback(async (from: string, to: string) => {
@@ -220,7 +252,22 @@ export function ReportsHub({
     return res
   }, [onLoadDaily])
 
-  const activeMeta = REPORT_CATALOG.find(r => r.id === activeReport) || REPORT_CATALOG[0]
+  const handleRefreshClinicalAudit = useCallback(async (from: string, to: string) => {
+    if (!onLoadClinicalAudit) {
+      throw new Error('onLoadClinicalAudit not provided')
+    }
+    const res = await onLoadClinicalAudit(from, to)
+    setClinicalAuditData(res)
+    return res
+  }, [onLoadClinicalAudit])
+
+  const visibleCatalog = REPORT_CATALOG.filter(r => {
+    if (r.id === 'circular1552') return enableCircular1552
+    if (r.id === 'clinical_audit') return enableClinicalAudit
+    return true
+  })
+
+  const activeMeta = visibleCatalog.find(r => r.id === activeReport) || visibleCatalog[0]
   const ActiveIcon = activeMeta.icon
 
   return (
@@ -237,8 +284,8 @@ export function ReportsHub({
           </span>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
-          {REPORT_CATALOG.map(card => {
+        <div className={`grid grid-cols-1 sm:grid-cols-2 ${visibleCatalog.length <= 3 ? 'xl:grid-cols-3' : 'xl:grid-cols-4'} gap-3.5`}>
+          {visibleCatalog.map(card => {
             const Icon = card.icon
             const isActive = activeReport === card.id
             const isLoading = loadingModule === card.id
@@ -374,6 +421,13 @@ export function ReportsHub({
                 <Circular1552Table
                   initialData={[]}
                   onFetch={onFetchCircular}
+                />
+              )}
+
+              {activeReport === 'clinical_audit' && clinicalAuditData && onLoadClinicalAudit && (
+                <ClinicalAuditReport
+                  initialData={clinicalAuditData}
+                  onFilter={handleRefreshClinicalAudit}
                 />
               )}
             </>

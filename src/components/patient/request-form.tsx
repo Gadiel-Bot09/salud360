@@ -409,25 +409,35 @@ function FieldRenderer({
             Información adicional — {selectedOption}
           </p>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {activeSubFields.map((sub) => (
-              <div key={sub.id} className="space-y-2">
-                <input type="hidden" name={`label__cond__${field.id}__${sub.id}`} value={`${field.label} - ${sub.label}`} />
+            {activeSubFields.map((sub) => {
+              const subInputName = `cond__${field.id}__${sub.id}`
+              const subFullWidth = sub.type === 'file' || sub.type === 'textarea' || sub.type === 'signature'
+              return (
+              <div key={sub.id} className={`space-y-2 ${subFullWidth ? 'md:col-span-2' : ''}`}>
+                <input type="hidden" name={`label__${subInputName}`} value={`${field.label} - ${sub.label}`} />
+                {sub.type === 'file' && (
+                  <input type="hidden" name={`filelabel__${subInputName}`} value={`${selectedOption} — ${sub.label}`} />
+                )}
                 <Label className="flex items-center gap-1 font-medium text-slate-700 text-sm">
                   {sub.label}{sub.required && <span className="text-red-500">*</span>}
                 </Label>
-                {sub.type === 'text' && <Input name={`cond__${field.id}__${sub.id}`} required={sub.required} placeholder={sub.placeholder} />}
-                {sub.type === 'email' && <Input type="email" name={`cond__${field.id}__${sub.id}`} required={sub.required} placeholder={sub.placeholder} />}
-                {sub.type === 'number' && <Input type="number" name={`cond__${field.id}__${sub.id}`} required={sub.required} placeholder={sub.placeholder} />}
-                {sub.type === 'date' && <Input type="date" name={`cond__${field.id}__${sub.id}`} required={sub.required} />}
+                {sub.type === 'text' && <Input name={subInputName} required={sub.required} placeholder={sub.placeholder} />}
+                {sub.type === 'email' && <Input type="email" name={subInputName} required={sub.required} placeholder={sub.placeholder} />}
+                {sub.type === 'number' && <Input type="number" name={subInputName} required={sub.required} placeholder={sub.placeholder} />}
+                {sub.type === 'date' && <Input type="date" name={subInputName} required={sub.required} />}
                 {sub.type === 'textarea' && (
-                  <textarea name={`cond__${field.id}__${sub.id}`} required={sub.required} placeholder={sub.placeholder} rows={3}
+                  <textarea name={subInputName} required={sub.required} placeholder={sub.placeholder} rows={3}
                     className={`${base} h-auto resize-none`} />
                 )}
                 {sub.type === 'file' && (
-                  <SimpleFileZone inputName={`cond__${field.id}__${sub.id}`} required={sub.required} brandColors={brandColors} />
+                  <SimpleFileZone inputName={subInputName} required={sub.required} brandColors={brandColors} />
+                )}
+                {sub.type === 'signature' && (
+                  <SignaturePad name={subInputName} required={sub.required} brandColors={brandColors} />
                 )}
               </div>
-            ))}
+              )
+            })}
           </div>
         </div>
       )}
@@ -542,7 +552,7 @@ export function RequestForm({
   const { toast } = useToast()
 
   const handleFormChange = (e: React.ChangeEvent<HTMLFormElement>) => {
-    const target = e.target as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement
+    const target = e.target as unknown as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement
     if (target.name && !target.name.startsWith('filelabel__') && target.type !== 'file') {
       setFormValues(prev => ({ ...prev, [target.name]: target.value }))
     }

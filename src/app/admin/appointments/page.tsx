@@ -4,6 +4,8 @@ import { CalendarDays } from 'lucide-react'
 import { todayCO } from '@/lib/utils'
 import { createClient } from '@/lib/supabase/server'
 import { createClient as createAdmin } from '@supabase/supabase-js'
+import { getCurrentInstitutionModuleContext } from '@/lib/modules-server'
+import { ModuleDisabledState } from '@/components/admin/module-disabled-state'
 
 export const dynamic = 'force-dynamic'
 
@@ -12,6 +14,17 @@ export default async function AppointmentsPage({
 }: {
   searchParams: { date?: string }
 }) {
+  const moduleCtx = await getCurrentInstitutionModuleContext()
+  if (!moduleCtx.modules.appointments) {
+    return (
+      <ModuleDisabledState
+        moduleName="Módulo de Citas Médicas"
+        description="Esta institución opera sin agenda de citas. Si deseas habilitarlo, puedes activarlo desde Instituciones → Módulos."
+        isSuperAdmin={moduleCtx.isSuperAdmin}
+      />
+    )
+  }
+
   const today = todayCO()
   const selectedDate = searchParams.date || today
 

@@ -1,0 +1,375 @@
+'use client'
+
+import { useState, useMemo, useTransition } from 'react'
+import { useRouter } from 'next/navigation'
+import Link from 'next/link'
+import { differenceInDays, startOfDay } from 'date-fns'
+import { formatCO } from '@/lib/utils'
+import { AUDIT_STATUS_META, type AuditStatus } from '@/lib/clinical-audit'
+import { assignRequestToAuditor } from '@/app/admin/requests/audit-actions'
+import type { AuditorCandidate } from '@/components/admin/clinical-audit-panel'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table'
+import {
+  Search,
+  UserCheck,
+  AlertTriangle,
+  CheckCircle2,
+  XCircle,
+  Clock,
+  ExternalLink,
+  Loader2,
+  Filter,
+} from 'lucide-react'
+
+export interface AuditQueueRow {
+  id: string
+  radicado: string
+  type: string
+  status: string
+  created_at: string
+  patientName: string
+  patientDocument: string
+  applicantType: string | null
+  auditStatus: AuditStatus
+  assignedAuditorId: string | null
+  assignedAuditorName: string | null
+  auditAuthorizedScope: string | null
+  directDeliveryWithoutAudit: boolean
+  deliveredAt: string | null
+}
+
+type QueueTab =
+  | 'unassigned'
+  | 'in_audit'
+  | 'ready_for_delivery'
+  | 'denied'
+  | 'critical'
+  | 'all'
+
+export function AuditQueueTable({
+  rows,
+  auditors,
+  currentUserId,
+  canAssign,
+  slaAlertDays,
+}: {
+  rows: AuditQueueRow[]
+  auditors: AuditorCandidate[]
+  currentUserId: string
+  canAssign: boolean
+  slaAlertDays: number
+}) {
+  const router = useRouter()
+  const [activeTab, setActiveTab] = useState<QueueTab>('in_audit')
+  const [onlyMine, setOnlyMine] = useState(false)
+  const [search, setSearch] = useState('')
+  const [quickAssignMap, setQuickAssignMap] = useState<Record<string, string>>({})
+  const [assigningId, setAssigningId] = useState<string | null>(null)
+  const [isPending, startTransition] = useTransition()
+  const [errMsg, setErrMsg] = useState<string | null>(null)
+
+  const todayStart = startOfDay(new Date())
+
+  const isOpen = (r: AuditQueueRow) =>
+    r.status !== 'responded' && r.status !== 'closed' && !r.deliveredAt
+
+  const daysOpenOf = (r: AuditQueueRow) =>
+    Math.max(0, differenceInDays(todayStart, startOfDay(new Date(r.created_at))))
+
+  const kpis = useMemo(() => {
+    let unassigned = 0
+    let inAudit = 0
+    let myAssigned = 0
+    let readyForDelivery = 0
+    let denied = 0
+    let critical = 0
+
+    for (const r of rows) {
+      const open = isOpen(r)
+      const days = daysOpenOf(r)
+
+      if (open && (r.auditStatus === 'not_required' || r.auditStatus === 'pending_assignment')) {
+        unassigned++
+      }
+      if (r.auditStatus === 'in_audit') {
+        inAudit++
+        if (r.assignedAuditorId === currentUserId) myAssigned++
+      }
+      if (open && (r.auditStatus === 'approved_total' || r.auditStatus === 'approved_partial')) {
+        readyForDelivery++
+      }
+      if (r.auditStatus === 'denied') {
+        denied++
+      }
+      if (open && days >= slaAlertDays) {
+        critical++
+      }
+    }
+
+    return { unassigned, inAudit, myAssigned, readyForDelivery, denied, critical, all: rows.length }
+  }, [rows, currentUserId, slaAlertDays])
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    return rows.filter(r => {
+      if (onlyMine && r.assignedAuditorId !== currentUserId) return false
+
+      const open = isOpen(r)
+      if (activeTab === 'unassigned') {
+        if (!open || (r.auditStatus !== 'not_required' && r.auditStatus !== 'pending_assignment')) return false
+      } else if (activeTab === 'in_audit') {
+        if (r.auditStatus !== 'in_audit') return false
+      } else if (activeTab === 'ready_for_delivery') {
+        if (!open || (r.auditStatus !== 'approved_total' && r.auditStatus !== 'approved_partial')) return false
+      } else if (activeTab === 'denied') {
+        if (r.auditStatus !== 'denied') return false
+      } else if (activeTab === 'critical') {
+        if (!open || daysOpenOf(r) < slaAlertDays) return false
+      }
+
+      if (!q) return true
+      return (
+        r.radicado.toLowerCase().includes(q) ||
+        r.patientName.toLowerCase().includes(q) ||
+        r.patientDocument.toLowerCase().includes(q) ||
+        (r.applicantType || '').toLowerCase().includes(q) ||
+        (r.assignedAuditorName || '').toLowerCase().includes(q)
+      )
+    })
+  }, [rows, activeTab, onlyMine, search, currentUserId, slaAlertDays])
+
+  const handleQuickAssign = (requestId: string) => {
+    const auditorId = quickAssignMap[requestId]
+    if (!auditorId) return
+    setErrMsg(null)
+    setAssigningId(requestId)
+    startTransition(async () => {
+      const res = await assignRequestToAuditor({ requestId, auditorId })
+      setAssigningId(null)
+      if (!res.success) {
+        setErrMsg(res.error || 'No se pudo asignar el auditor.')
+        return
+      }
+      router.refresh()
+    })
+  }
+
+  const tabs: Array<{ id: QueueTab; label: string; count: number; color: string; icon: React.ElementType }> = [
+    { id: 'unassigned', label: 'Por Asignar', count: kpis.unassigned, color: 'border-sky-200 bg-sky-50/70 text-sky-900', icon: Clock },
+    { id: 'in_audit', label: 'En Auditoría', count: kpis.inAudit, color: 'border-purple-200 bg-purple-50/70 text-purple-900', icon: UserCheck },
+    { id: 'ready_for_delivery', label: 'Listas para Envío', count: kpis.readyForDelivery, color: 'border-emerald-200 bg-emerald-50/70 text-emerald-900', icon: CheckCircle2 },
+    { id: 'denied', label: 'Negadas', count: kpis.denied, color: 'border-rose-200 bg-rose-50/70 text-rose-900', icon: XCircle },
+    { id: 'critical', label: `Críticas (+${slaAlertDays}d)`, count: kpis.critical, color: 'border-red-300 bg-red-50 text-red-900', icon: AlertTriangle },
+    { id: 'all', label: 'Todas', count: kpis.all, color: 'border-slate-200 bg-white text-slate-800', icon: Filter },
+  ]
+
+  return (
+    <div className="space-y-5">
+      {/* KPI Filter Cards */}
+      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
+        {tabs.map(t => {
+          const Icon = t.icon
+          const active = activeTab === t.id
+          return (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setActiveTab(t.id)}
+              className={`text-left rounded-2xl border p-4 transition-all ${t.color} ${
+                active ? 'ring-2 ring-indigo-600 shadow-md -translate-y-0.5' : 'opacity-85 hover:opacity-100'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <Icon className="w-4 h-4 opacity-75" />
+                <span className="text-2xl font-black tabular-nums">{t.count}</span>
+              </div>
+              <p className="text-xs font-bold mt-2 leading-tight">{t.label}</p>
+            </button>
+          )
+        })}
+      </div>
+
+      {/* Toolbar */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
+        <div className="relative flex-1 max-w-md">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <Input
+            value={search}
+            onChange={e => setSearch(e.target.value)}
+            placeholder="Buscar por radicado, paciente, documento, solicitante o auditor..."
+            className="pl-9 h-9 text-sm"
+          />
+        </div>
+
+        <div className="flex items-center gap-3 flex-wrap">
+          <label className="inline-flex items-center gap-2 text-xs font-semibold text-purple-900 bg-purple-50 border border-purple-200 px-3 py-1.5 rounded-xl cursor-pointer">
+            <input
+              type="checkbox"
+              checked={onlyMine}
+              onChange={e => setOnlyMine(e.target.checked)}
+            />
+            Solo mis asignadas ({kpis.myAssigned})
+          </label>
+          <span className="text-xs text-slate-400 font-medium">
+            Mostrando {filtered.length} expediente{filtered.length === 1 ? '' : 's'}
+          </span>
+        </div>
+      </div>
+
+      {errMsg && (
+        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-medium text-rose-800">
+          {errMsg}
+        </div>
+      )}
+
+      {/* Table */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+        <Table>
+          <TableHeader>
+            <TableRow className="bg-slate-50/80">
+              <TableHead>Radicado / Fecha</TableHead>
+              <TableHead>Paciente y Solicitante</TableHead>
+              <TableHead>Estado Auditoría</TableHead>
+              <TableHead>Auditor Asignado</TableHead>
+              <TableHead>SLA</TableHead>
+              <TableHead className="text-right">Gestión</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {filtered.length === 0 ? (
+              <TableRow>
+                <TableCell colSpan={6} className="text-center py-12 text-slate-400 text-sm">
+                  No hay solicitudes en esta bandeja con los filtros actuales.
+                </TableCell>
+              </TableRow>
+            ) : (
+              filtered.map(r => {
+                const meta = AUDIT_STATUS_META[r.auditStatus]
+                const days = daysOpenOf(r)
+                const open = isOpen(r)
+                const isCritical = open && days >= slaAlertDays
+                const isWarn = open && days >= Math.max(2, slaAlertDays - 2) && !isCritical
+
+                return (
+                  <TableRow key={r.id} className={isCritical ? 'bg-rose-50/35' : undefined}>
+                    <TableCell className="align-top">
+                      <p className="font-mono text-xs font-bold text-teal-800">{r.radicado}</p>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        {formatCO(new Date(r.created_at), 'd MMM yyyy · HH:mm')}
+                      </p>
+                    </TableCell>
+
+                    <TableCell className="align-top">
+                      <p className="text-sm font-semibold text-slate-800 leading-tight">{r.patientName}</p>
+                      <p className="text-xs text-slate-500">Doc: {r.patientDocument}</p>
+                      {r.applicantType && (
+                        <span className="inline-block mt-1 text-[10px] font-bold px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-200">
+                          {r.applicantType}
+                        </span>
+                      )}
+                    </TableCell>
+
+                    <TableCell className="align-top">
+                      <span className={`inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${meta.badgeClass}`}>
+                        <span className={`w-1.5 h-1.5 rounded-full ${meta.dotClass}`} />
+                        {meta.shortLabel}
+                      </span>
+                      {r.auditAuthorizedScope && (
+                        <p className="text-[11px] text-amber-800 mt-1 max-w-xs line-clamp-2">
+                          Alcance: {r.auditAuthorizedScope}
+                        </p>
+                      )}
+                      {r.directDeliveryWithoutAudit && (
+                        <p className="text-[10px] font-semibold text-sky-700 mt-1">
+                          Envío directo Gestión Doc.
+                        </p>
+                      )}
+                    </TableCell>
+
+                    <TableCell className="align-top">
+                      {r.assignedAuditorName ? (
+                        <span className="text-xs font-semibold text-slate-700">
+                          {r.assignedAuditorName}
+                        </span>
+                      ) : canAssign && open ? (
+                        <div className="flex items-center gap-1.5">
+                          <select
+                            value={quickAssignMap[r.id] || ''}
+                            onChange={e =>
+                              setQuickAssignMap(prev => ({ ...prev, [r.id]: e.target.value }))
+                            }
+                            className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs max-w-[160px]"
+                          >
+                            <option value="">Asignar auditor...</option>
+                            {auditors.map(a => (
+                              <option key={a.id} value={a.id}>
+                                {a.full_name || a.email}
+                              </option>
+                            ))}
+                          </select>
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={!quickAssignMap[r.id] || (isPending && assigningId === r.id)}
+                            onClick={() => handleQuickAssign(r.id)}
+                            className="h-8 px-2.5 text-xs bg-purple-700 hover:bg-purple-800 text-white"
+                          >
+                            {isPending && assigningId === r.id ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              'OK'
+                            )}
+                          </Button>
+                        </div>
+                      ) : (
+                        <span className="text-xs text-slate-400">Sin asignar</span>
+                      )}
+                    </TableCell>
+
+                    <TableCell className="align-top">
+                      {!open ? (
+                        <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+                          Entregada
+                        </span>
+                      ) : isCritical ? (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-extrabold text-rose-700 bg-rose-100 border border-rose-300 px-2 py-0.5 rounded-full">
+                          <AlertTriangle className="w-3 h-3" /> {days}d crítico
+                        </span>
+                      ) : isWarn ? (
+                        <span className="text-[11px] font-bold text-amber-800 bg-amber-100 border border-amber-200 px-2 py-0.5 rounded-full">
+                          {days}d alerta
+                        </span>
+                      ) : (
+                        <span className="text-[11px] font-semibold text-teal-700 bg-teal-50 border border-teal-200 px-2 py-0.5 rounded-full">
+                          {days}d a tiempo
+                        </span>
+                      )}
+                    </TableCell>
+
+                    <TableCell className="text-right align-top">
+                      <Link
+                        href={`/admin/requests/${r.id}`}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-semibold transition-colors"
+                      >
+                        Revisar <ExternalLink className="w-3 h-3" />
+                      </Link>
+                    </TableCell>
+                  </TableRow>
+                )
+              })
+            )}
+          </TableBody>
+        </Table>
+      </div>
+    </div>
+  )
+}

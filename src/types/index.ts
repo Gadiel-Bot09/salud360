@@ -1,6 +1,16 @@
+import type { InstitutionModules, InstitutionModuleSettings } from '@/lib/modules'
+
 export type Role = 'Super Admin' | 'Admin Institución' | 'Gestor' | 'Auditor' | 'Paciente';
 
 export type RequestStatus = 'received' | 'processing' | 'responded' | 'closed' | 'escalated';
+
+export interface InstitutionSettingsJson {
+  seasonal_theme?: string;
+  portal_announcement?: Record<string, any>;
+  modules?: Partial<InstitutionModules>;
+  module_settings?: Partial<InstitutionModuleSettings>;
+  [key: string]: any;
+}
 
 export interface Institution {
   id: string;
@@ -17,7 +27,7 @@ export interface Institution {
     primary: string;
     secondary: string;
   };
-  settings_json?: Record<string, any>;
+  settings_json?: InstitutionSettingsJson;
   privacy_policy?: string;
   created_at: string;
 }
