@@ -2,6 +2,7 @@ import { getInstitutionBySlug, getInstitutionTemplate } from '@/app/actions'
 import { RequestForm } from '@/components/patient/request-form'
 import { PortalAnnouncementBanner } from '@/components/patient/portal-announcement-banner'
 import { PortalAnnouncementModal } from '@/components/patient/portal-announcement-modal'
+import { resolveInstitutionModules } from '@/lib/modules'
 import { notFound } from 'next/navigation'
 import Link from 'next/link'
 import { Search, MapPin, Phone, Globe, Mail, Shield, Stethoscope, Wrench } from 'lucide-react'
@@ -25,6 +26,7 @@ export default async function PortalPage({
   const primary   = institution.colors?.primary   || '#0f766e'
   const secondary = institution.colors?.secondary || '#134e4a'
   const initial   = institution.name?.charAt(0)?.toUpperCase() || 'I'
+  const instModules = resolveInstitutionModules((institution as any)?.settings_json)
 
   // ── MAINTENANCE MODE ────────────────────────────────────────────────────────
   if ((institution as any).portal_maintenance) {
@@ -218,7 +220,9 @@ export default async function PortalPage({
               }}
             >
               <Search className="w-4 h-4" />
-              Consultar Estado o Cancelar mi Cita
+              {instModules.appointments
+                ? 'Consultar Estado o Cancelar mi Cita'
+                : 'Consultar Estado de mi Solicitud'}
             </Link>
           </div>
 

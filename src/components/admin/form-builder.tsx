@@ -1,6 +1,7 @@
 'use client'
 
 import { useState } from 'react'
+import { useRouter } from 'next/navigation'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -551,11 +552,13 @@ interface FormBuilderProps {
 }
 
 export function FormBuilder({ initialTemplate, initialTemplateName, templateId, institutionId, enableConditionalForms = false, onSave }: FormBuilderProps) {
+  const router = useRouter()
   const [template, setTemplate] = useState<FormTemplate>(initialTemplate || DEFAULT_TEMPLATE)
   const [templateName, setTemplateName] = useState(initialTemplateName || 'Formulario de Radicación')
   const [activeTab, setActiveTab] = useState<'fields' | 'types'>('fields')
   const [showPreview, setShowPreview] = useState(true)
   const [loading, setLoading] = useState(false)
+  const [loadingPreset, setLoadingPreset] = useState(false)
   const { toast } = useToast()
 
   // ── Fields helpers ──────────────────────────────────────────────────────────
@@ -592,8 +595,33 @@ export function FormBuilder({ initialTemplate, initialTemplateName, templateId, 
     setLoading(false)
     if (result.success) {
       toast({ title: '✅ Plantilla Publicada', description: 'El formulario del paciente ha sido actualizado con los cambios.', className: 'bg-green-50 border-green-200' })
+      router.refresh()
     } else {
       toast({ title: 'Error al Guardar', description: result.error, variant: 'destructive' })
+    }
+  }
+
+  const handleLoadAndPublishHcPreset = async () => {
+    const cloned: FormTemplate = JSON.parse(JSON.stringify(CLINICAL_HISTORY_TEMPLATE))
+    const presetName = 'Solicitud de Historia Clínica'
+    setTemplate(cloned)
+    setTemplateName(presetName)
+    setLoadingPreset(true)
+    const result = await onSave(cloned, presetName, institutionId)
+    setLoadingPreset(false)
+    if (result.success) {
+      toast({
+        title: '✅ Plantilla Historia Clínica cargada y publicada',
+        description: 'Ya están activos en el portal: Tipo de Solicitante (Titular, Tercero, Fallecido, Menor), anexos condicionales y Firma Digital.',
+        className: 'bg-green-50 border-green-200',
+      })
+      router.refresh()
+    } else {
+      toast({
+        title: 'Plantilla cargada en el editor',
+        description: result.error || 'Presiona «Publicar Cambios» para guardarla.',
+        variant: 'destructive',
+      })
     }
   }
 
@@ -640,18 +668,21 @@ export function FormBuilder({ initialTemplate, initialTemplateName, templateId, 
             type="button"
             variant="outline"
             size="sm"
-            onClick={() => {
-              setTemplate(JSON.parse(JSON.stringify(CLINICAL_HISTORY_TEMPLATE)))
-              setTemplateName('Solicitud de Historia Clínica')
-              toast({
-                title: 'Plantilla Historia Clínica cargada',
-                description: 'Revisa los campos condicionales y presiona «Publicar Cambios» para guardarla.',
-              })
-            }}
+            disabled={loadingPreset || loading}
+            onClick={handleLoadAndPublishHcPreset}
             className="shrink-0 border-purple-300 bg-white text-purple-800 hover:bg-purple-50 font-semibold gap-1.5"
           >
-            <Sparkles className="w-3.5 h-3.5" />
-            Cargar Plantilla Historia Clínica
+            {loadingPreset ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                Cargando y publicando...
+              </>
+            ) : (
+              <>
+                <Sparkles className="w-3.5 h-3.5" />
+                Cargar y Publicar Plantilla HC
+              </>
+            )}
           </Button>
         </div>
       )}
