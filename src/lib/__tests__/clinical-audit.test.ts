@@ -4,6 +4,9 @@ import {
   validateDocumentalDelivery,
   normalizeAuditStatus,
   formatBytes,
+  filterEligibleAuditors,
+  canUserActAsAuditor,
+  formatAuditorOptionLabel,
 } from '../clinical-audit'
 
 const MB = 1024 * 1024
@@ -121,5 +124,88 @@ describe('Clinical Audit Governance & Hybrid Delivery (src/lib/clinical-audit.ts
     expect(normalizeAuditStatus('approved_partial')).toBe('approved_partial')
     expect(formatBytes(512 * 1024)).toBe('512 KB')
     expect(formatBytes(12.5 * MB)).toBe('12.50 MB')
+  })
+
+  it('filtra el selector de auditores solo a usuarios con rol Auditor o permiso audit.decide (excluye Gestión Documental y Admin si hay auditores)', () => {
+    const instUsers = [
+      {
+        id: 'u-admin',
+        full_name: 'Admin Clinica',
+        email: 'admin@clinica.com',
+        active: true,
+        roles: { name: 'Admin Institución', permissions: ['requests.view', 'audit.assign', 'audit.decide'] },
+      },
+      {
+        id: 'u-aud1',
+        full_name: 'Dra. María Gómez',
+        email: 'maria@clinica.com',
+        active: true,
+        roles: { name: 'Auditor', permissions: ['requests.view', 'audit.decide', 'reports.view'] },
+      },
+      {
+        id: 'u-aud2',
+        full_name: 'Abg. Carlos Ruiz',
+        email: 'carlos@clinica.com',
+        active: true,
+        roles: { name: 'Auditor Jurídico', permissions: ['requests.view', 'audit.decide'] },
+      },
+      {
+        id: 'u-gest',
+        full_name: 'Usuario Gestion',
+        email: 'gestion@clinica.com',
+        active: true,
+        roles: { name: 'Gestión Documental', permissions: ['requests.view', 'requests.edit', 'audit.assign', 'documental.deliver'] },
+      },
+      {
+        id: 'u-inactivo',
+        full_name: 'Auditor Inactivo',
+        email: 'inactivo@clinica.com',
+        active: false,
+        roles: { name: 'Auditor', permissions: ['audit.decide'] },
+      },
+    ]
+
+    const result = filterEligibleAuditors(instUsers)
+    expect(result.map(a => a.id)).toEqual(['u-aud2', 'u-aud1'])
+    expect(result.every(a => a.is_dedicated_auditor)).toBe(true)
+    expect(canUserActAsAuditor('Gestión Documental', ['requests.view', 'audit.assign', 'documental.deliver'])).toBe(false)
+    expect(canUserActAsAuditor('Auditor', ['requests.view', 'audit.decide'])).toBe(true)
+  })
+
+  it('usa Admin Institución como respaldo solo si aún no hay usuarios Auditor dedicados, sin incluir nunca Gestión Documental', () => {
+    const instUsers = [
+      {
+        id: 'u-admin',
+        full_name: 'Admin Clinica',
+        email: 'admin@clinica.com',
+        active: true,
+        roles: { name: 'Admin Institución', permissions: ['requests.view', 'audit.decide'] },
+      },
+      {
+        id: 'u-gest',
+        full_name: 'Usuario Gestion',
+        email: 'gestion@clinica.com',
+        active: true,
+        roles: { name: 'Gestión Documental', permissions: ['requests.view', 'documental.deliver'] },
+      },
+    ]
+
+    const result = filterEligibleAuditors(instUsers)
+    expect(result.map(a => a.id)).toEqual(['u-admin'])
+    expect(result[0].is_dedicated_auditor).toBe(false)
+  })
+
+  it('formatea etiquetas de auditor mostrando nombre y correo sin confundir con roles', () => {
+    expect(
+      formatAuditorOptionLabel({ full_name: 'Dra. María Gómez', email: 'maria@clinica.com', role_name: 'Auditor' })
+    ).toBe('Dra. María Gómez — maria@clinica.com')
+
+    expect(
+      formatAuditorOptionLabel({ full_name: 'Abg. Carlos Ruiz', email: 'carlos@clinica.com', role_name: 'Auditor Jurídico' })
+    ).toBe('Abg. Carlos Ruiz — carlos@clinica.com (Auditor Jurídico)')
+
+    expect(
+      formatAuditorOptionLabel({ full_name: null, email: 'auditor@clinica.com', role_name: 'Auditor' })
+    ).toBe('auditor@clinica.com')
   })
 })

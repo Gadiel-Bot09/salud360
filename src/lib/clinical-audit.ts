@@ -233,3 +233,129 @@ export function formatBytes(bytes: number): string {
   if (kb < 1024) return `${kb.toFixed(0)} KB`
   return `${(kb / 1024).toFixed(2)} MB`
 }
+
+// ── Elegibilidad y formato de Auditores Médicos/Legales ──────────────────────
+
+export interface RawInstitutionUserRole {
+  name?: string | null
+  permissions?: string[] | null
+}
+
+export interface RawInstitutionUser {
+  id: string
+  full_name?: string | null
+  email: string
+  active?: boolean | null
+  roles?: RawInstitutionUserRole | RawInstitutionUserRole[] | null
+}
+
+export interface EligibleAuditor {
+  id: string
+  full_name: string | null
+  email: string
+  role_name: string
+  is_dedicated_auditor: boolean
+}
+
+function extractRoleInfo(
+  roles?: RawInstitutionUserRole | RawInstitutionUserRole[] | null
+): { name: string; permissions: string[] } {
+  const roleObj = Array.isArray(roles) ? roles[0] : roles
+  const name = (roleObj?.name || '').trim()
+  const permissions = Array.isArray(roleObj?.permissions) ? roleObj!.permissions! : []
+  return { name, permissions }
+}
+
+function isAdminRoleName(roleName: string): boolean {
+  const normalized = roleName.trim().toLowerCase()
+  return normalized === 'super admin' || normalized === 'admin institución' || normalized === 'admin institucion'
+}
+
+/**
+ * Identifica si un rol corresponde a un Auditor dedicado (rol "Auditor", "Auditor Médico",
+ * "Auditor Jurídico" o cualquier rol personalizado no-admin con permiso `audit.decide`).
+ */
+export function isDedicatedAuditorRole(roleName?: string | null, permissions?: string[] | null): boolean {
+  const name = (roleName || '').trim()
+  const perms = Array.isArray(permissions) ? permissions : []
+  if (name.toLowerCase().includes('auditor')) return true
+  if (perms.includes('audit.decide') && !isAdminRoleName(name)) return true
+  return false
+}
+
+/**
+ * Valida en servidor si un usuario tiene rol o permiso para recibir asignaciones de Auditoría HC.
+ * Excluye explícitamente perfiles sin `audit.decide` (como "Gestión Documental").
+ */
+export function canUserActAsAuditor(roleName?: string | null, permissions?: string[] | null): boolean {
+  const name = (roleName || '').trim()
+  const perms = Array.isArray(permissions) ? permissions : []
+  return (
+    isDedicatedAuditorRole(name, perms) ||
+    perms.includes('audit.decide') ||
+    perms.includes('*') ||
+    isAdminRoleName(name)
+  )
+}
+
+/**
+ * Filtra los usuarios activos de una institución para poblar el selector de Auditores:
+ * - Si existen usuarios con rol Auditor dedicado (o rol personalizado con `audit.decide`),
+ *   retorna ÚNICAMENTE esos usuarios (ocultando Gestión Documental y Admin Institución).
+ * - Si aún no existen auditores dedicados creados, hace fallback a Admin Institución
+ *   con permiso `audit.decide` (nunca incluye Gestión Documental ni roles sin permiso).
+ */
+export function filterEligibleAuditors(users: RawInstitutionUser[]): EligibleAuditor[] {
+  const dedicated: EligibleAuditor[] = []
+  const adminFallback: EligibleAuditor[] = []
+
+  for (const u of users || []) {
+    if (u.active === false) continue
+    const { name, permissions } = extractRoleInfo(u.roles)
+    if (!canUserActAsAuditor(name, permissions)) continue
+
+    const isDedicated = isDedicatedAuditorRole(name, permissions)
+    const candidate: EligibleAuditor = {
+      id: u.id,
+      full_name: u.full_name?.trim() || null,
+      email: u.email,
+      role_name: name || 'Auditor',
+      is_dedicated_auditor: isDedicated,
+    }
+
+    if (isDedicated) {
+      dedicated.push(candidate)
+    } else {
+      adminFallback.push(candidate)
+    }
+  }
+
+  const sortByName = (a: EligibleAuditor, b: EligibleAuditor) =>
+    (a.full_name || a.email).localeCompare(b.full_name || b.email, 'es', { sensitivity: 'base' })
+
+  if (dedicated.length > 0) {
+    return dedicated.sort(sortByName)
+  }
+  return adminFallback.sort(sortByName)
+}
+
+/**
+ * Etiqueta inequívoca para cada opción del selector: muestra nombre real y correo electrónico
+ * del usuario (agregando el nombre del rol solo cuando es distinto al rol estándar "Auditor").
+ */
+export function formatAuditorOptionLabel(auditor: {
+  full_name?: string | null
+  email: string
+  role_name?: string | null
+}): string {
+  const name = auditor.full_name?.trim()
+  const email = auditor.email.trim()
+  const role = (auditor.role_name || '').trim()
+  const showRoleSuffix = Boolean(role && role.toLowerCase() !== 'auditor')
+
+  const identity = name && name.toLowerCase() !== email.toLowerCase()
+    ? `${name} — ${email}`
+    : email
+
+  return showRoleSuffix ? `${identity} (${role})` : identity
+}

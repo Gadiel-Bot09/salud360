@@ -4,7 +4,7 @@ import { createClient } from '@/lib/supabase/server'
 import { createClient as createAdminClient } from '@supabase/supabase-js'
 import { revalidatePath } from 'next/cache'
 import { sendStatusUpdateEmail } from '@/lib/brevo'
-import { AUDIT_STATUS_META, type AuditDecision } from '@/lib/clinical-audit'
+import { AUDIT_STATUS_META, canUserActAsAuditor, type AuditDecision } from '@/lib/clinical-audit'
 
 function getAdminSupabase() {
   return createAdminClient(
@@ -69,7 +69,7 @@ export async function assignRequestToAuditor(params: {
       .single(),
     admin
       .from('users')
-      .select('id, full_name, email, institution_id')
+      .select('id, full_name, email, institution_id, active, roles(name, permissions)')
       .eq('id', params.auditorId)
       .single(),
   ])
@@ -80,6 +80,17 @@ export async function assignRequestToAuditor(params: {
   }
   if (!auditorRow || (auditorRow.institution_id && auditorRow.institution_id !== reqRow.institution_id)) {
     return { success: false, error: 'El auditor seleccionado no pertenece a esta institución.' }
+  }
+  if (auditorRow.active === false) {
+    return { success: false, error: 'El usuario seleccionado está inactivo.' }
+  }
+  const auditorRoleRaw = (auditorRow as any).roles
+  const auditorRole = Array.isArray(auditorRoleRaw) ? auditorRoleRaw[0] : auditorRoleRaw
+  if (!canUserActAsAuditor(auditorRole?.name, auditorRole?.permissions)) {
+    return {
+      success: false,
+      error: 'El usuario seleccionado no tiene rol ni permiso de Auditoría (audit.decide).',
+    }
   }
 
   const auditorName = auditorRow.full_name || auditorRow.email || 'Auditor'

@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { differenceInDays, startOfDay } from 'date-fns'
 import { formatCO } from '@/lib/utils'
-import { AUDIT_STATUS_META, type AuditStatus } from '@/lib/clinical-audit'
+import { AUDIT_STATUS_META, formatAuditorOptionLabel, type AuditStatus } from '@/lib/clinical-audit'
 import { assignRequestToAuditor } from '@/app/admin/requests/audit-actions'
 import type { AuditorCandidate } from '@/components/admin/clinical-audit-panel'
 import { Button } from '@/components/ui/button'
@@ -307,12 +307,13 @@ export function AuditQueueTable({
                             onChange={e =>
                               setQuickAssignMap(prev => ({ ...prev, [r.id]: e.target.value }))
                             }
-                            className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs max-w-[160px]"
+                            disabled={auditors.length === 0}
+                            className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs max-w-[190px] disabled:opacity-60"
                           >
-                            <option value="">Asignar auditor...</option>
+                            <option value="">{auditors.length === 0 ? 'Sin auditores' : 'Asignar auditor...'}</option>
                             {auditors.map(a => (
                               <option key={a.id} value={a.id}>
-                                {a.full_name || a.email}
+                                {formatAuditorOptionLabel(a)}
                               </option>
                             ))}
                           </select>

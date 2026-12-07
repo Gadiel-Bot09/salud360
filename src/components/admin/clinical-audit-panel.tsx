@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
+import Link from 'next/link'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
@@ -14,6 +15,7 @@ import {
 import {
   AUDIT_STATUS_META,
   formatBytes,
+  formatAuditorOptionLabel,
   type AuditDecision,
   type AuditStatus,
   type DeliveryLinkRecord,
@@ -39,6 +41,7 @@ export interface AuditorCandidate {
   full_name: string | null
   email: string
   role_name: string
+  is_dedicated_auditor?: boolean
 }
 
 interface Props {
@@ -81,7 +84,10 @@ export function ClinicalAuditPanel({
   const [isPending, startTransition] = useTransition()
 
   // Assign form state
-  const [selectedAuditor, setSelectedAuditor] = useState(assignedAuditorId || '')
+  const initialAuditorId = assignedAuditorId && auditors.some(a => a.id === assignedAuditorId)
+    ? assignedAuditorId
+    : ''
+  const [selectedAuditor, setSelectedAuditor] = useState(initialAuditorId)
   const [assignNotes, setAssignNotes] = useState('')
   const [showAssignForm, setShowAssignForm] = useState(false)
 
@@ -363,18 +369,34 @@ export function ClinicalAuditPanel({
           <div className="rounded-xl border border-purple-200 bg-purple-50/40 p-4 space-y-3 animate-in fade-in">
             <div className="space-y-1.5">
               <Label className="text-xs font-bold text-purple-900">Seleccionar Auditor Médico / Legal</Label>
-              <select
-                value={selectedAuditor}
-                onChange={e => setSelectedAuditor(e.target.value)}
-                className="flex h-10 w-full rounded-lg border border-purple-200 bg-white px-3 text-sm focus:outline-none focus:ring-2 focus:ring-purple-600"
-              >
-                <option value="">— Seleccione un usuario de la institución —</option>
-                {auditors.map(a => (
-                  <option key={a.id} value={a.id}>
-                    {a.full_name || a.email} ({a.role_name})
-                  </option>
-                ))}
-              </select>
+              {auditors.length === 0 ? (
+                <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-900">
+                  No hay usuarios activos con rol <strong>Auditor</strong> en esta institución.{' '}
+                  <Link href="/admin/users" className="underline font-semibold hover:text-amber-950">
+                    Crear usuario Auditor →
+                  </Link>
+                </div>
+              ) : (
+                <>
+                  <select
+                    value={selectedAuditor}
+                    onChange={e => setSelectedAuditor(e.target.value)}
+                    className="flex h-10 w-full rounded-lg border border-purple-200 bg-white px-3 text-sm focus:outline-none focus:ring-2 focus:ring-purple-600"
+                  >
+                    <option value="">— Seleccione un auditor —</option>
+                    {auditors.map(a => (
+                      <option key={a.id} value={a.id}>
+                        {formatAuditorOptionLabel(a)}
+                      </option>
+                    ))}
+                  </select>
+                  {auditors.every(a => a.is_dedicated_auditor === false) && (
+                    <p className="text-[11px] text-amber-700">
+                      Aún no hay usuarios con rol <strong>Auditor</strong> creados; se muestran administradores habilitados como respaldo.
+                    </p>
+                  )}
+                </>
+              )}
             </div>
             <div className="space-y-1.5">
               <Label className="text-xs font-semibold text-slate-600">Nota de remisión (opcional)</Label>

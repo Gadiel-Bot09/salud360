@@ -5,7 +5,7 @@ import { getCurrentInstitutionModuleContext } from '@/lib/modules-server'
 import { ModuleDisabledState } from '@/components/admin/module-disabled-state'
 import { AuditQueueTable, type AuditQueueRow } from '@/components/admin/audit-queue-table'
 import type { AuditorCandidate } from '@/components/admin/clinical-audit-panel'
-import { normalizeAuditStatus } from '@/lib/clinical-audit'
+import { normalizeAuditStatus, filterEligibleAuditors } from '@/lib/clinical-audit'
 import { ClipboardCheck, Building2 } from 'lucide-react'
 
 export const dynamic = 'force-dynamic'
@@ -77,21 +77,17 @@ export default async function ClinicalAuditQueuePage({
       .limit(1000),
     admin
       .from('users')
-      .select('id, full_name, email, roles(name)')
+      .select('id, full_name, email, active, roles(name, permissions)')
       .eq('institution_id', targetInstitutionId)
       .eq('active', true)
       .order('full_name'),
   ])
 
-  const auditors: AuditorCandidate[] = ((instUsers || []) as any[]).map(u => ({
-    id: u.id,
-    full_name: u.full_name,
-    email: u.email,
-    role_name: u.roles?.name || 'Gestor',
-  }))
+  const allInstUsers = (instUsers || []) as any[]
+  const auditors: AuditorCandidate[] = filterEligibleAuditors(allInstUsers)
 
   const userNameMap = new Map<string, string>(
-    auditors.map(a => [a.id, a.full_name || a.email])
+    allInstUsers.map(u => [u.id, u.full_name || u.email])
   )
 
   const migrationMissing = Boolean(

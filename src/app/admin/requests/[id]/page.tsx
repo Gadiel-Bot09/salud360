@@ -43,6 +43,7 @@ import {
   normalizeAuditStatus,
   evaluateHybridDelivery,
   validateDocumentalDelivery,
+  filterEligibleAuditors,
   formatBytes,
   type DeliveryFileDescriptor,
   type DeliveryLinkRecord,
@@ -157,7 +158,7 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
       instModules.clinical_history_audit
         ? supabaseAdmin
             .from('users')
-            .select('id, full_name, email, roles(name)')
+            .select('id, full_name, email, active, roles(name, permissions)')
             .eq('institution_id', requestRaw.institution_id)
             .eq('active', true)
             .order('full_name')
@@ -179,12 +180,7 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
       callerRoleName === 'Auditor' ||
       (Boolean(authUser?.id) && (requestRaw as any).assigned_auditor_id === authUser?.id)
 
-    auditorCandidates = ((instUsersRes.data || []) as any[]).map(u => ({
-      id: u.id,
-      full_name: u.full_name,
-      email: u.email,
-      role_name: u.roles?.name || 'Gestor',
-    }))
+    auditorCandidates = filterEligibleAuditors((instUsersRes.data || []) as any[])
 
     if (!linksRes.error && Array.isArray(linksRes.data)) {
       deliveryLinks = linksRes.data as DeliveryLinkRecord[]
