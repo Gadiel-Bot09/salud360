@@ -9,6 +9,8 @@ import {
   formatAuditorOptionLabel,
   isRequestOpenForAudit,
   isPendingForAuditor,
+  detectLatestDeliveryChannel,
+  normalizeDeliveryChannel,
 } from '../clinical-audit'
 
 const MB = 1024 * 1024
@@ -274,5 +276,66 @@ describe('Clinical Audit Governance & Hybrid Delivery (src/lib/clinical-audit.ts
     // Cuando Gestión Doc cierra como Respondida (ej. parcial definitiva o entrega completa): deja de estar pendiente
     expect(isRequestOpenForAudit({ status: 'responded', deliveredAt: '2026-12-09T12:00:00Z' })).toBe(false)
     expect(isPendingForAuditor({ status: 'responded', auditStatus: 'approved_partial', deliveredAt: '2026-12-09T12:00:00Z' })).toBe(false)
+  })
+
+  it('valida entregas por correo corporativo externo y presencial (exige constancia, mantiene auditoría y detecta canal en historial)', () => {
+    // Exige constancia >= 6 caracteres para correo externo
+    const missingConstancia = validateDocumentalDelivery({
+      auditModuleEnabled: true,
+      auditStatus: 'approved_total',
+      newStatus: 'responded',
+      hasAttachments: false,
+      directWithoutAudit: false,
+      deliveryChannel: 'external_email',
+      externalDeliveryNotes: 'ok',
+    })
+    expect(missingConstancia.allowed).toBe(false)
+
+    // Permite entrega por correo corporativo externo con constancia (incluso sin subir adjuntos)
+    const validExternal = validateDocumentalDelivery({
+      auditModuleEnabled: true,
+      auditStatus: 'approved_total',
+      newStatus: 'responded',
+      hasAttachments: false,
+      directWithoutAudit: false,
+      deliveryChannel: 'external_email',
+      externalDeliveryNotes: 'Enviado desde archivo@traumasyfracturas.com 18:10',
+    })
+    expect(validExternal.allowed).toBe(true)
+
+    // Sigue exigiendo aprobación de auditoría aunque el canal sea correo externo
+    const blockedNoAudit = validateDocumentalDelivery({
+      auditModuleEnabled: true,
+      auditStatus: 'in_audit',
+      newStatus: 'responded',
+      hasAttachments: false,
+      directWithoutAudit: false,
+      deliveryChannel: 'external_email',
+      externalDeliveryNotes: 'Enviado desde archivo@traumasyfracturas.com',
+    })
+    expect(blockedNoAudit.allowed).toBe(false)
+
+    // Permite entrega parcial por correo corporativo externo si especifica faltante y constancia
+    const validExternalPartial = validateDocumentalDelivery({
+      auditModuleEnabled: true,
+      auditStatus: 'approved_partial',
+      newStatus: 'partial_delivery',
+      hasAttachments: false,
+      directWithoutAudit: false,
+      deliveryChannel: 'external_email',
+      externalDeliveryNotes: 'HC enviada desde archivo@traumasyfracturas.com',
+      pendingDocumentsNotes: 'Falta Epicrisis',
+    })
+    expect(validExternalPartial.allowed).toBe(true)
+
+    // Detección de canal más reciente en historial
+    expect(normalizeDeliveryChannel('external_email')).toBe('external_email')
+    expect(normalizeDeliveryChannel('desconocido')).toBe('platform')
+    expect(
+      detectLatestDeliveryChannel([
+        { action: 'Estado actualizado a Entrega Parcial · Canal: Correo Corporativo Externo (sin envío automático)', created_at: '2026-12-09T18:00:00Z' },
+        { action: 'Solicitud radicada', created_at: '2026-12-09T10:00:00Z' },
+      ])
+    ).toBe('external_email')
   })
 })

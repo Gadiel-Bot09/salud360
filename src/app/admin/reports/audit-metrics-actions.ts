@@ -104,10 +104,41 @@ export async function fetchClinicalAuditReport(
       ? (linksRes.data as RawDeliveryLinkMetricRow[])
       : []
 
+  const requestRows = (reqRes.data || []) as RawAuditRequestRow[]
+  const requestIdSet = new Set(requestRows.map(r => r.id))
+
+  // Contar entregas registradas por canales externos (sin migración SQL extra, desde request_history)
+  let externalEmailDeliveriesCount = 0
+  let inPersonDeliveriesCount = 0
+  if (requestIdSet.size > 0) {
+    let histQuery = sb
+      .from('request_history')
+      .select('request_id, action')
+      .or('action.ilike.%Correo Corporativo Externo%,action.ilike.%Entrega Presencial / Ventanilla%')
+
+    if (from) histQuery = histQuery.gte('created_at', `${from}T00:00:00`)
+    if (to) histQuery = histQuery.lte('created_at', `${to}T23:59:59`)
+
+    const histRes = await histQuery
+    if (!histRes.error && Array.isArray(histRes.data)) {
+      const extSet = new Set<string>()
+      const inPersonSet = new Set<string>()
+      for (const h of histRes.data as Array<{ request_id: string; action: string }>) {
+        if (!requestIdSet.has(h.request_id)) continue
+        if (h.action?.includes('Correo Corporativo Externo')) extSet.add(h.request_id)
+        if (h.action?.includes('Entrega Presencial / Ventanilla')) inPersonSet.add(h.request_id)
+      }
+      externalEmailDeliveriesCount = extSet.size
+      inPersonDeliveriesCount = inPersonSet.size
+    }
+  }
+
   return computeClinicalAuditReport({
-    requests: (reqRes.data || []) as RawAuditRequestRow[],
+    requests: requestRows,
     deliveryLinks,
     userNameMap,
     slaAlertDays: ctx.moduleSettings.sla_alert_days,
+    externalEmailDeliveriesCount,
+    inPersonDeliveriesCount,
   })
 }

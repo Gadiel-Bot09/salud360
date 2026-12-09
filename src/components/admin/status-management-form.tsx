@@ -21,6 +21,10 @@ import {
   AlertTriangle,
   Link2,
   Paperclip,
+  Mail,
+  Building2,
+  UserCheck,
+  BellOff,
 } from 'lucide-react'
 import type { ResponseTemplate } from '@/app/admin/settings/template-actions'
 import { CatalogManager } from './catalog-manager'
@@ -31,6 +35,7 @@ import {
   validateDocumentalDelivery,
   formatBytes,
   type AuditStatus,
+  type DeliveryChannel,
 } from '@/lib/clinical-audit'
 
 interface Props {
@@ -98,6 +103,8 @@ export function StatusManagementForm({
   const [selectedFiles, setSelectedFiles]         = useState<File[]>([])
   const [directWithoutAudit, setDirectWithoutAudit] = useState(false)
   const [directReason, setDirectReason]           = useState('')
+  const [deliveryChannel, setDeliveryChannel]     = useState<DeliveryChannel>('platform')
+  const [externalDeliveryNotes, setExternalDeliveryNotes] = useState('')
   const [pendingDocumentsNotes, setPendingDocumentsNotes] = useState(
     existingPendingDocumentsNotes || (auditStatus === 'approved_partial' && auditDecisionNotes ? auditDecisionNotes : '')
   )
@@ -111,6 +118,8 @@ export function StatusManagementForm({
   const formRef      = useRef<HTMLFormElement>(null)
 
   const hasAppointment = !!(apptDate && apptTime)
+  const isDeliveryStatus = status === 'partial_delivery' || status === 'responded' || status === 'closed'
+  const isExternalChannel = enableClinicalAudit && isDeliveryStatus && deliveryChannel !== 'platform'
   const hybridEval = evaluateHybridDelivery(selectedFiles, hybridThresholdMB, enableHybridDelivery)
   const needsAuditOrDirect =
     enableClinicalAudit &&
@@ -207,6 +216,8 @@ export function StatusManagementForm({
       directWithoutAudit,
       directReason,
       pendingDocumentsNotes,
+      deliveryChannel: enableClinicalAudit && isDeliveryStatus ? deliveryChannel : 'platform',
+      externalDeliveryNotes,
     })
 
     if (!deliveryCheck.allowed) {
@@ -226,6 +237,8 @@ export function StatusManagementForm({
     fd.set('direct_without_audit', directWithoutAudit ? 'true' : 'false')
     fd.set('direct_delivery_reason', directReason.trim())
     fd.set('pending_documents_notes', status === 'partial_delivery' ? pendingDocumentsNotes.trim() : '')
+    fd.set('delivery_channel', enableClinicalAudit && isDeliveryStatus ? deliveryChannel : 'platform')
+    fd.set('external_delivery_notes', isExternalChannel ? externalDeliveryNotes.trim() : '')
 
     setIsLoading(true)
     setIsTakingLong(false)
@@ -302,6 +315,7 @@ export function StatusManagementForm({
       setAutoSwitched(false)
       setDirectWithoutAudit(false)
       setDirectReason('')
+      setExternalDeliveryNotes('')
       setTimeout(() => setDone(false), 3000)
     } catch (err: any) {
       setFormError(err?.message || 'Ocurrió un error al procesar el envío.')
@@ -316,13 +330,21 @@ export function StatusManagementForm({
   const submitLabel = () => {
     if (isLoading) {
       if (uploadProgress) return uploadProgress
-      if (isTakingLong) return 'Enviando... por favor espere'
+      if (isTakingLong) return isExternalChannel ? 'Registrando entrega...' : 'Enviando... por favor espere'
+      if (isExternalChannel) return 'Registrando entrega sin correo...'
       return hasAppointment
         ? 'Guardando cita y notificando...'
         : 'Guardando y notificando...'
     }
     if (done) {
+      if (isExternalChannel) return '¡Entrega registrada en auditoría!'
       return hasAppointment ? '¡Cita asignada y notificada!' : '¡Guardado y notificado!'
+    }
+    if (isExternalChannel) {
+      if (status === 'partial_delivery') return 'Registrar Entrega Parcial (sin correo)'
+      return deliveryChannel === 'in_person'
+        ? 'Registrar Entrega Presencial (sin correo)'
+        : 'Registrar Entrega Externa (sin correo)'
     }
     if (enableHybridDelivery && hybridEval.mode === 'secure_link') {
       return status === 'partial_delivery'
@@ -386,8 +408,91 @@ export function StatusManagementForm({
               className="h-9 text-xs bg-white border-orange-200"
             />
             <p className="text-[11px] text-orange-800 leading-snug">
-              El paciente recibirá el correo con los documentos de esta entrega, pero el caso <strong>seguirá abierto</strong> con alertas SLA y pendiente en Auditoría hasta entregar el faltante.
+              El caso <strong>seguirá abierto</strong> con alertas SLA y pendiente en Auditoría hasta entregar el faltante.
             </p>
+          </div>
+        )}
+
+        {/* ── Selector de Canal de Entrega (solo con módulo de Auditoría HC activo) ─ */}
+        {enableClinicalAudit && isDeliveryStatus && (
+          <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 space-y-2.5 mt-2">
+            <Label className="text-[11px] font-bold uppercase tracking-wider text-slate-600 block">
+              Canal de Entrega / Notificación
+            </Label>
+            <div className="grid grid-cols-1 gap-1.5">
+              <button
+                type="button"
+                onClick={() => setDeliveryChannel('platform')}
+                className={`flex items-center gap-2.5 px-3 py-2 rounded-lg border text-left text-xs transition-all ${
+                  deliveryChannel === 'platform'
+                    ? 'bg-teal-50 border-teal-400 text-teal-950 font-bold shadow-xs'
+                    : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                <Mail className={`w-4 h-4 shrink-0 ${deliveryChannel === 'platform' ? 'text-teal-600' : 'text-slate-400'}`} />
+                <div className="min-w-0">
+                  <p className="leading-tight">Enviar por Salud360 (correo / enlace seguro)</p>
+                  <p className="text-[10px] font-normal text-slate-500">Envía correo automático al solicitante con adjunto o enlace cifrado</p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setDeliveryChannel('external_email')}
+                className={`flex items-center gap-2.5 px-3 py-2 rounded-lg border text-left text-xs transition-all ${
+                  deliveryChannel === 'external_email'
+                    ? 'bg-indigo-50 border-indigo-400 text-indigo-950 font-bold shadow-xs'
+                    : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                <Building2 className={`w-4 h-4 shrink-0 ${deliveryChannel === 'external_email' ? 'text-indigo-600' : 'text-slate-400'}`} />
+                <div className="min-w-0">
+                  <p className="leading-tight">Correo corporativo externo de la clínica</p>
+                  <p className="text-[10px] font-normal text-slate-500">Enviado desde Outlook/Gmail institucional · Salud360 NO envía correo</p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setDeliveryChannel('in_person')}
+                className={`flex items-center gap-2.5 px-3 py-2 rounded-lg border text-left text-xs transition-all ${
+                  deliveryChannel === 'in_person'
+                    ? 'bg-sky-50 border-sky-400 text-sky-950 font-bold shadow-xs'
+                    : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                <UserCheck className={`w-4 h-4 shrink-0 ${deliveryChannel === 'in_person' ? 'text-sky-600' : 'text-slate-400'}`} />
+                <div className="min-w-0">
+                  <p className="leading-tight">Entrega presencial / ventanilla (física)</p>
+                  <p className="text-[10px] font-normal text-slate-500">Entregado en mano / CD / físico · Salud360 NO envía correo</p>
+                </div>
+              </button>
+            </div>
+
+            {isExternalChannel && (
+              <div className="rounded-lg border border-indigo-200 bg-white p-2.5 space-y-2">
+                <div className="flex items-center gap-1.5 text-[11px] font-bold text-indigo-800">
+                  <BellOff className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                  <span>Sin correo automático — control de auditoría y SLA activos</span>
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-[11px] font-semibold text-slate-700">
+                    Constancia de entrega {deliveryChannel === 'in_person' ? 'presencial' : 'por correo corporativo'}{' '}
+                    <span className="text-red-500">*</span>
+                  </Label>
+                  <Input
+                    value={externalDeliveryNotes}
+                    onChange={e => setExternalDeliveryNotes(e.target.value)}
+                    placeholder={
+                      deliveryChannel === 'in_person'
+                        ? 'Ej: Entregado en ventanilla al titular con firma de recibido'
+                        : 'Ej: Enviado desde archivo@clinica.com el 09/12 a las 18:10'
+                    }
+                    className="h-8 text-xs bg-slate-50 border-indigo-200"
+                  />
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -546,7 +651,9 @@ export function StatusManagementForm({
       {/* ── 4. Modern File Attachments Picker ─────────────────────────────── */}
       <div className="space-y-2">
         <Label className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
-          {enableHybridDelivery
+          {isExternalChannel
+            ? 'Evidencia Interna Opcional (Pantallazo correo / Acta firmada)'
+            : enableHybridDelivery
             ? 'Documentos de Respuesta (PDF / HC hasta 100 MB)'
             : 'Adjuntar Archivos de Respuesta (PDF / Imágenes)'}
         </Label>
@@ -564,7 +671,11 @@ export function StatusManagementForm({
           className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl border border-dashed border-slate-300 bg-slate-50/70 hover:bg-teal-50/50 hover:border-teal-400 text-xs font-semibold text-slate-600 hover:text-teal-700 transition-colors"
         >
           <Upload className="h-4 w-4 text-teal-600" />
-          <span>Seleccionar archivos para enviar al paciente</span>
+          <span>
+            {isExternalChannel
+              ? 'Adjuntar soporte interno opcional (NO se envía por correo)'
+              : 'Seleccionar archivos para enviar al paciente'}
+          </span>
         </button>
 
         {selectedFiles.length > 0 && (
@@ -593,8 +704,8 @@ export function StatusManagementForm({
               </div>
             ))}
 
-            {/* Indicador automático de Entrega Híbrida */}
-            {enableHybridDelivery && (
+            {/* Indicador automático de Entrega Híbrida (solo cuando se envía por plataforma) */}
+            {enableHybridDelivery && !isExternalChannel && (
               <div
                 className={`rounded-xl border px-3 py-2 text-[11px] font-medium flex items-start gap-2 ${
                   hybridEval.mode === 'secure_link'

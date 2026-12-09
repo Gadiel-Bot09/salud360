@@ -15,12 +15,14 @@ import {
 } from '@/app/admin/requests/audit-actions'
 import {
   AUDIT_STATUS_META,
+  DELIVERY_CHANNEL_META,
   formatBytes,
   formatAuditorOptionLabel,
   normalizeAuditStatus,
   isRequestOpenForAudit,
   type AuditDecision,
   type AuditStatus,
+  type DeliveryChannel,
   type DeliveryLinkRecord,
 } from '@/lib/clinical-audit'
 import { formatCO } from '@/lib/utils'
@@ -69,6 +71,7 @@ interface Props {
   auditReturnedByName?: string | null
   auditPreviousStatus?: string | null
   auditReturnCount?: number
+  latestDeliveryChannel?: DeliveryChannel | null
   auditors: AuditorCandidate[]
   canAssign: boolean
   canDecide: boolean
@@ -95,6 +98,7 @@ export function ClinicalAuditPanel({
   auditReturnedByName = null,
   auditPreviousStatus = null,
   auditReturnCount = 0,
+  latestDeliveryChannel = null,
   auditors,
   canAssign,
   canDecide,
@@ -315,6 +319,11 @@ export function ClinicalAuditPanel({
                 ? 'Esperando re-revisión'
                 : 'Pendiente de envío'}
             </p>
+            {latestDeliveryChannel && latestDeliveryChannel !== 'platform' && (step3Done || isPartialDelivery) && (
+              <p className="text-[10px] font-bold text-indigo-700 mt-0.5 truncate">
+                Canal: {DELIVERY_CHANNEL_META[latestDeliveryChannel].shortLabel} (sin correo auto)
+              </p>
+            )}
           </div>
         </div>
 

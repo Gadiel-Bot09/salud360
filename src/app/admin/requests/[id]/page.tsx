@@ -44,6 +44,9 @@ import {
   evaluateHybridDelivery,
   validateDocumentalDelivery,
   filterEligibleAuditors,
+  normalizeDeliveryChannel,
+  detectLatestDeliveryChannel,
+  DELIVERY_CHANNEL_META,
   formatBytes,
   type DeliveryFileDescriptor,
   type DeliveryLinkRecord,
@@ -274,6 +277,8 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
     const directWithoutAudit  = formData.get('direct_without_audit') === 'true'
     const directDeliveryReason = ((formData.get('direct_delivery_reason') as string) || '').trim()
     const pendingDocumentsNotes = ((formData.get('pending_documents_notes') as string) || '').trim()
+    const deliveryChannel     = normalizeDeliveryChannel(formData.get('delivery_channel') as string)
+    const externalDeliveryNotes = ((formData.get('external_delivery_notes') as string) || '').trim()
     const apptDate            = formData.get('appt_date') as string
     const apptTime            = formData.get('appt_time') as string
     const apptDoctor          = formData.get('appt_doctor') as string
@@ -301,6 +306,8 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
       directWithoutAudit,
       directReason: directDeliveryReason,
       pendingDocumentsNotes,
+      deliveryChannel,
+      externalDeliveryNotes,
     })
 
     if (!deliveryValidation.allowed) {
@@ -366,6 +373,8 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
     }
 
     // ── 3. Decisión automática de Entrega Híbrida (< umbral MB adjunto / >= umbral MB enlace seguro MinIO) ─
+    // Solo cuando el canal es 'platform' (si es correo corporativo externo o presencial, los adjuntos quedan como evidencia interna en MinIO)
+    const isExternalDelivery = deliveryChannel !== 'platform'
     const hybridEval = evaluateHybridDelivery(
       uploadedDescriptors,
       instModuleSettings.hybrid_threshold_mb,
@@ -374,7 +383,7 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
 
     let secureDeliveryInfo: SecureDeliveryEmailInfo | null = null
 
-    if (hybridEval.mode === 'secure_link' && uploadedDescriptors.length > 0) {
+    if (!isExternalDelivery && hybridEval.mode === 'secure_link' && uploadedDescriptors.length > 0) {
       const createdLink = await createSecureDeliveryLink({
         requestId: request.id,
         institutionId: request.institution_id,
@@ -391,7 +400,7 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
           fileCount: uploadedDescriptors.length,
         }
       }
-    } else if (hybridEval.mode === 'attachment' && uploadedDescriptors.length > 0) {
+    } else if (!isExternalDelivery && hybridEval.mode === 'attachment' && uploadedDescriptors.length > 0) {
       for (const desc of uploadedDescriptors) {
         const buf = inMemoryBuffers.get(desc.key) || (await downloadMinioObjectBuffer(desc.key))
         if (buf) {
@@ -478,6 +487,9 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
     if (apptDate) {
       actionSuffixParts.push(`Cita: ${apptDate} ${apptTime}${apptBranchName ? ` · Sede: ${apptBranchName}` : ''}`)
     }
+    if (isExternalDelivery && ['partial_delivery', 'responded', 'closed'].includes(newStatus)) {
+      actionSuffixParts.push(DELIVERY_CHANNEL_META[deliveryChannel].historyTag)
+    }
     if (newStatus === 'partial_delivery' && pendingDocumentsNotes) {
       actionSuffixParts.push(`Pendiente: ${pendingDocumentsNotes}`)
     }
@@ -490,6 +502,9 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
 
     const historyComment = [
       comment || '',
+      isExternalDelivery && externalDeliveryNotes
+        ? `[Constancia ${DELIVERY_CHANNEL_META[deliveryChannel].shortLabel}]: ${externalDeliveryNotes}`
+        : '',
       newStatus === 'partial_delivery' && pendingDocumentsNotes
         ? `[Entrega Parcial] Documentos pendientes por entregar: ${pendingDocumentsNotes}`
         : '',
@@ -506,7 +521,11 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
       from_status: request.status, to_status: newStatus,
       user_id: user?.id, comment: historyComment
     })
-    if (['partial_delivery', 'responded', 'closed', 'escalated'].includes(newStatus)) {
+
+    const shouldSendAutomatedNotification =
+      !isExternalDelivery && ['partial_delivery', 'responded', 'closed', 'escalated'].includes(newStatus)
+
+    if (shouldSendAutomatedNotification) {
       await sendStatusUpdateEmail(
         request.patient_email,
         request.radicado,
@@ -562,6 +581,7 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
   const history = [...(request.request_history || [])].sort(
     (a: any, b: any) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
   )
+  const latestDeliveryChannel = detectLatestDeliveryChannel(history)
 
   return (
     <div className="min-h-screen bg-slate-50">
@@ -879,6 +899,7 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
                 }
                 auditPreviousStatus={(requestRaw as any).audit_previous_status || null}
                 auditReturnCount={Number((requestRaw as any).audit_return_count || 0)}
+                latestDeliveryChannel={latestDeliveryChannel}
                 auditors={auditorCandidates}
                 canAssign={canAssignAudit}
                 canDecide={canDecideAudit}
@@ -910,7 +931,9 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
               <div className="px-6 py-4 bg-gradient-to-r from-teal-700 to-teal-900">
                 <h2 className="text-sm font-bold text-white uppercase tracking-wider">Gestión de Estado</h2>
                 <p className="text-teal-200 text-xs mt-0.5">
-                  {instModules.whatsapp
+                  {instModules.clinical_history_audit
+                    ? 'Notificación automática o registro por correo corporativo / presencial'
+                    : instModules.whatsapp
                     ? 'El paciente será notificado por correo y WhatsApp al responder'
                     : 'El paciente será notificado por correo electrónico al responder'}
                 </p>

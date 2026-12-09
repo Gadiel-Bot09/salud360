@@ -9,35 +9,17 @@
 -- ==============================================================================
 
 -- 1. Ampliar CHECK constraint de public.requests.status para incluir 'partial_delivery'
-DO $$
-DECLARE
-  c_name TEXT;
-BEGIN
-  FOR c_name IN
-    SELECT con.conname
-    FROM pg_constraint con
-    JOIN pg_class rel ON rel.oid = con.conrelid
-    JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace
-    WHERE nsp.nspname = 'public'
-      AND rel.relname = 'requests'
-      AND con.contype = 'c'
-      AND pg_get_constraintdef(con.oid) ~* '\bstatus\b'
-      AND pg_get_constraintdef(con.oid) !~* '\baudit_status\b'
-  LOOP
-    EXECUTE format('ALTER TABLE public.requests DROP CONSTRAINT %I', c_name);
-  END LOOP;
-
-  ALTER TABLE public.requests
-    ADD CONSTRAINT requests_status_check
-    CHECK (status IN (
-      'received',
-      'processing',
-      'partial_delivery',
-      'responded',
-      'closed',
-      'escalated'
-    ));
-END $$;
+ALTER TABLE public.requests DROP CONSTRAINT IF EXISTS requests_status_check;
+ALTER TABLE public.requests
+  ADD CONSTRAINT requests_status_check
+  CHECK (status IN (
+    'received',
+    'processing',
+    'partial_delivery',
+    'responded',
+    'closed',
+    'escalated'
+  ));
 
 -- 2. Ampliar CHECK constraint de public.requests.audit_status para incluir 'returned_to_audit'
 DO $$

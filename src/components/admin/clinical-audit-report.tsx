@@ -89,6 +89,8 @@ export function ClinicalAuditReport({ initialData, onFilter }: Props) {
       { Indicador: 'Tiempo Promedio Entrega Total (horas)', Valor: s.avgDeliveryHours ?? 'N/A' },
       { Indicador: 'Enlaces Seguros MinIO Emitidos', Valor: s.secureLinksCount },
       { Indicador: 'Descargas Seguras Registradas', Valor: s.totalSecureDownloads },
+      { Indicador: 'Entregas por Correo Corporativo Externo', Valor: s.externalEmailDeliveriesCount },
+      { Indicador: 'Entregas Presenciales / Ventanilla', Valor: s.inPersonDeliveriesCount },
     ]
 
     const auditorRows = data.byAuditor.map(a => ({
@@ -281,6 +283,9 @@ export function ClinicalAuditReport({ initialData, onFilter }: Props) {
           <p className="text-3xl font-black text-sky-950 tabular-nums">{s.deliveredRequests}</p>
           <p className="text-[11px] text-sky-800">
             {s.directDeliveryCount} directas · {s.secureLinksCount} enlaces ({s.totalSecureDownloads} descargas · {formatBytes(s.totalSecureBytes)})
+            {(s.externalEmailDeliveriesCount > 0 || s.inPersonDeliveriesCount > 0) && (
+              <> · {s.externalEmailDeliveriesCount} correo ext. · {s.inPersonDeliveriesCount} presencial</>
+            )}
           </p>
         </div>
 

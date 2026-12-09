@@ -56,6 +56,8 @@ export interface AuditExecutiveSummary {
   secureLinksCount: number
   totalSecureDownloads: number
   totalSecureBytes: number
+  externalEmailDeliveriesCount: number
+  inPersonDeliveriesCount: number
 }
 
 export interface AuditorProductivityRow {
@@ -121,6 +123,8 @@ export function computeClinicalAuditReport(params: {
   userNameMap: Record<string, string>
   slaAlertDays?: number
   now?: Date
+  externalEmailDeliveriesCount?: number
+  inPersonDeliveriesCount?: number
 }): ClinicalAuditReportBundle {
   const slaAlertDays = Math.max(1, params.slaAlertDays || 5)
   const now = params.now || new Date()
@@ -367,6 +371,8 @@ export function computeClinicalAuditReport(params: {
       secureLinksCount: activeLinks.length,
       totalSecureDownloads,
       totalSecureBytes,
+      externalEmailDeliveriesCount: Math.max(0, Number(params.externalEmailDeliveriesCount || 0)),
+      inPersonDeliveriesCount: Math.max(0, Number(params.inPersonDeliveriesCount || 0)),
     },
     byAuditor,
     byApplicantType,

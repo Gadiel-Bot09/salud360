@@ -15,6 +15,68 @@ export type AuditStatus =
 
 export type AuditDecision = 'approved_total' | 'approved_partial' | 'denied'
 
+export type DeliveryChannel = 'platform' | 'external_email' | 'in_person'
+
+export interface DeliveryChannelMeta {
+  id: DeliveryChannel
+  label: string
+  shortLabel: string
+  sendsAutomatedNotification: boolean
+  historyTag: string
+}
+
+export const DELIVERY_CHANNEL_META: Record<DeliveryChannel, DeliveryChannelMeta> = {
+  platform: {
+    id: 'platform',
+    label: 'Correo / Enlace Seguro desde Salud360',
+    shortLabel: 'Plataforma',
+    sendsAutomatedNotification: true,
+    historyTag: 'Canal: Plataforma Salud360',
+  },
+  external_email: {
+    id: 'external_email',
+    label: 'Correo Corporativo Externo (Outlook / Gmail clínica)',
+    shortLabel: 'Correo Externo',
+    sendsAutomatedNotification: false,
+    historyTag: 'Canal: Correo Corporativo Externo (sin envío automático)',
+  },
+  in_person: {
+    id: 'in_person',
+    label: 'Entrega Presencial / Ventanilla (física)',
+    shortLabel: 'Presencial',
+    sendsAutomatedNotification: false,
+    historyTag: 'Canal: Entrega Presencial / Ventanilla (sin envío automático)',
+  },
+}
+
+export function normalizeDeliveryChannel(raw?: string | null): DeliveryChannel {
+  if (raw === 'external_email' || raw === 'in_person' || raw === 'platform') {
+    return raw
+  }
+  return 'platform'
+}
+
+export function detectLatestDeliveryChannel(
+  historyEntries: Array<{ action?: string | null; created_at?: string | null }>
+): DeliveryChannel | null {
+  const sorted = [...(historyEntries || [])].sort(
+    (a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
+  )
+  for (const entry of sorted) {
+    const action = entry.action || ''
+    if (action.includes('Correo Corporativo Externo')) return 'external_email'
+    if (action.includes('Entrega Presencial / Ventanilla')) return 'in_person'
+    if (
+      action.includes('Estado actualizado a Respondida') ||
+      action.includes('Estado actualizado a Cerrada') ||
+      action.includes('Estado actualizado a Entrega Parcial')
+    ) {
+      return 'platform'
+    }
+  }
+  return null
+}
+
 export interface DeliveryFileDescriptor {
   key: string
   fileName: string
@@ -214,6 +276,8 @@ export function validateDocumentalDelivery(params: {
   directWithoutAudit: boolean
   directReason?: string | null
   pendingDocumentsNotes?: string | null
+  deliveryChannel?: DeliveryChannel
+  externalDeliveryNotes?: string | null
 }): DeliveryValidationResult {
   const {
     auditModuleEnabled,
@@ -223,6 +287,8 @@ export function validateDocumentalDelivery(params: {
     directWithoutAudit,
     directReason,
     pendingDocumentsNotes,
+    deliveryChannel = 'platform',
+    externalDeliveryNotes,
   } = params
 
   // Si el módulo de auditoría no está activo (ej. ODIECO), flujo clásico sin restricciones
@@ -236,6 +302,18 @@ export function validateDocumentalDelivery(params: {
   const isDeliveryStatus = newStatus === 'responded' || newStatus === 'closed' || isPartialDelivery
   if (!isDeliveryStatus && !hasAttachments) {
     return { allowed: true, mode: 'audit_approved' }
+  }
+
+  // Si se entrega por correo corporativo externo o presencial, exigir constancia breve para trazabilidad legal
+  if (isDeliveryStatus && deliveryChannel !== 'platform' && (externalDeliveryNotes || '').trim().length < 6) {
+    return {
+      allowed: false,
+      mode: 'blocked',
+      error:
+        deliveryChannel === 'external_email'
+          ? 'Para registrar una entrega por correo corporativo externo debes ingresar una constancia breve (ej. correo remitente y fecha/hora, mínimo 6 caracteres).'
+          : 'Para registrar una entrega presencial/ventanilla debes ingresar una constancia breve (ej. recibido por titular con documento, mínimo 6 caracteres).',
+    }
   }
 
   // Para Entrega Parcial exigir nota de faltantes (mínimo 4 caracteres) para asegurar seguimiento
@@ -259,7 +337,7 @@ export function validateDocumentalDelivery(params: {
         error: 'Una solicitud NEGADA por Auditoría no puede marcarse como Entrega Parcial. Devuélvela a Auditoría para re-revisión o notifica la negativa como Respondida.',
       }
     }
-    if (hasAttachments) {
+    if (hasAttachments && deliveryChannel === 'platform') {
       return {
         allowed: false,
         mode: 'blocked',
