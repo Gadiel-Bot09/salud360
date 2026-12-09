@@ -284,19 +284,31 @@ export async function sendStatusUpdateEmail(
   comment?: string,
   attachments?: Array<{ filename: string; content: Buffer }>,
   institution?: EmailInstitution | null,
-  deliveryLink?: SecureDeliveryEmailInfo | null
+  deliveryLink?: SecureDeliveryEmailInfo | null,
+  pendingDocumentsNotes?: string | null
 ) {
   const primary = institution?.colors?.primary || '#0f766e'
   const secondary = institution?.colors?.secondary || '#0c4a6e'
   const instName = (institution?.name || 'Salud360').replace(/\s+/g, ' ').trim()
 
   const statusMap: Record<string, { label: string; color: string; bg: string }> = {
-    processing: { label: 'En Trámite',  color: '#0284c7', bg: '#eff6ff' },
-    responded:  { label: 'Respondida',  color: '#059669', bg: '#f0fdf4' },
-    closed:     { label: 'Cerrada',     color: '#64748b', bg: '#f8fafc' },
-    escalated:  { label: 'Escalada',    color: '#dc2626', bg: '#fef2f2' },
+    processing:       { label: 'En Trámite',      color: '#0284c7', bg: '#eff6ff' },
+    partial_delivery: { label: 'Entrega Parcial', color: '#ea580c', bg: '#fff7ed' },
+    responded:        { label: 'Respondida',      color: '#059669', bg: '#f0fdf4' },
+    closed:           { label: 'Cerrada',         color: '#64748b', bg: '#f8fafc' },
+    escalated:        { label: 'Escalada',        color: '#dc2626', bg: '#fef2f2' },
   }
   const st = statusMap[newStatus] || { label: newStatus, color: primary, bg: '#f8fafc' }
+
+  const partialPendingBlock = newStatus === 'partial_delivery'
+    ? `
+    <div style="background:#fff7ed;border:1px solid #fdba74;border-left:4px solid #ea580c;border-radius:14px;padding:16px 20px;margin:0 0 24px 0;">
+      <p style="margin:0 0 6px 0;font-size:12px;color:#9a3412;text-transform:uppercase;letter-spacing:0.8px;font-weight:800;">⏳ Entrega Parcial — Documentación en Seguimiento</p>
+      <p style="margin:0;font-size:13px;color:#7c2d12;line-height:1.6;">
+        Esta entrega corresponde a una parte autorizada de su solicitud. Su caso continúa abierto en seguimiento${pendingDocumentsNotes ? ` por el siguiente documento faltante: <strong>${pendingDocumentsNotes.replace(/\n/g, '<br/>')}</strong>.` : ' mientras se completa la documentación faltante.'} Le notificaremos nuevamente apenas esté disponible.
+      </p>
+    </div>`
+    : ''
 
   const secureLinkBlock = deliveryLink
     ? `
@@ -320,6 +332,7 @@ export async function sendStatusUpdateEmail(
       <p style="margin:0 0 6px 0;font-size:11px;color:#64748b;text-transform:uppercase;letter-spacing:1.5px;font-weight:800;">Nuevo Estado</p>
       <span style="display:inline-block;background:${st.color};color:white;border-radius:999px;padding:8px 26px;font-size:15px;font-weight:800;letter-spacing:0.3px;">${st.label}</span>
     </div>
+    ${partialPendingBlock}
     ${comment ? `
     <div style="background:#fcfbf9;border:1px solid #e8e3dc;border-left:4px solid ${primary};border-radius:14px;overflow:hidden;margin-bottom:28px;box-shadow:0 2px 8px rgba(0,0,0,0.02);">
       <div style="background:#f5f0e9;padding:14px 20px;border-bottom:1px solid #e8e3dc;display:flex;align-items:center;justify-content:space-between;">
@@ -333,8 +346,12 @@ export async function sendStatusUpdateEmail(
     ${secureLinkBlock}
     <p style="margin:0;color:#64748b;font-size:13px;line-height:1.6;">Atentamente,<br/><strong style="color:#1e293b;font-size:14px;">${instName}</strong></p>
   `
-  const html = emailLayout(institution, '💬', 'Respuesta a su Solicitud', `Radicado: ${radicado}`, body)
-  return sendEmail({ to: toEmail, subject: `💬 Respuesta a su Solicitud — ${radicado}`, html, attachments, templateName: 'actualizacion_estado' })
+  const emailTitle = newStatus === 'partial_delivery' ? 'Entrega Parcial de su Solicitud' : 'Respuesta a su Solicitud'
+  const emailSubject = newStatus === 'partial_delivery'
+    ? `📦 Entrega Parcial de su Solicitud — ${radicado}`
+    : `💬 Respuesta a su Solicitud — ${radicado}`
+  const html = emailLayout(institution, newStatus === 'partial_delivery' ? '📦' : '💬', emailTitle, `Radicado: ${radicado}`, body)
+  return sendEmail({ to: toEmail, subject: emailSubject, html, attachments, templateName: 'actualizacion_estado' })
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

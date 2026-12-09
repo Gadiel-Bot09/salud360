@@ -17,11 +17,12 @@ import { useParams } from 'next/navigation'
 // ─── Status config ────────────────────────────────────────────────────────────
 
 const STATUS_CONFIG: Record<string, { label: string; emoji: string; color: string; bg: string; border: string; description: string }> = {
-  received:   { label: 'Recibida',   emoji: '📥', color: 'text-blue-700',    bg: 'bg-blue-50',    border: 'border-blue-200',   description: 'Tu solicitud fue recibida y está en cola de atención.' },
-  processing: { label: 'En Trámite', emoji: '⚙️', color: 'text-amber-700',   bg: 'bg-amber-50',   border: 'border-amber-200',  description: 'El equipo está revisando y procesando tu solicitud.' },
-  responded:  { label: 'Respondida', emoji: '💬', color: 'text-teal-700',    bg: 'bg-teal-50',    border: 'border-teal-200',   description: 'Tu solicitud ha sido atendida. Revisa la respuesta abajo.' },
-  closed:     { label: 'Cerrada',    emoji: '✅', color: 'text-emerald-700', bg: 'bg-emerald-50', border: 'border-emerald-200', description: 'Tu solicitud fue completamente resuelta y cerrada.' },
-  escalated:  { label: 'Escalada',   emoji: '🔺', color: 'text-red-700',     bg: 'bg-red-50',     border: 'border-red-200',    description: 'Tu caso fue escalado a un nivel superior de atención.' },
+  received:         { label: 'Recibida',        emoji: '📥', color: 'text-blue-700',    bg: 'bg-blue-50',    border: 'border-blue-200',   description: 'Tu solicitud fue recibida y está en cola de atención.' },
+  processing:       { label: 'En Trámite',      emoji: '⚙️', color: 'text-amber-700',   bg: 'bg-amber-50',   border: 'border-amber-200',  description: 'El equipo está revisando y procesando tu solicitud.' },
+  partial_delivery: { label: 'Entrega Parcial', emoji: '📦', color: 'text-orange-700',  bg: 'bg-orange-50',  border: 'border-orange-200', description: 'Se realizó una entrega parcial de tu solicitud. Seguimos gestionando la documentación pendiente.' },
+  responded:        { label: 'Respondida',      emoji: '💬', color: 'text-teal-700',    bg: 'bg-teal-50',    border: 'border-teal-200',   description: 'Tu solicitud ha sido atendida. Revisa la respuesta abajo.' },
+  closed:           { label: 'Cerrada',         emoji: '✅', color: 'text-emerald-700', bg: 'bg-emerald-50', border: 'border-emerald-200', description: 'Tu solicitud fue completamente resuelta y cerrada.' },
+  escalated:        { label: 'Escalada',        emoji: '🔺', color: 'text-red-700',     bg: 'bg-red-50',     border: 'border-red-200',    description: 'Tu caso fue escalado a un nivel superior de atención.' },
 }
 
 const getStatus = (s: string) =>
@@ -87,6 +88,7 @@ function RequestCard({ request, isSelected, onClick }: { request: any; isSelecte
 function RequestDetail({ data, onBack }: { data: any; onBack: () => void }) {
   const cfg = getStatus(data.status)
   const hasResponse = data.status === 'responded' || data.status === 'closed'
+  const isPartialDelivery = data.status === 'partial_delivery'
 
   const [cancellingAppt, setCancellingAppt] = useState<any | null>(null)
   const [cancelReason, setCancelReason] = useState('')
@@ -98,7 +100,10 @@ function RequestDetail({ data, onBack }: { data: any; onBack: () => void }) {
 
   // Find the latest response comment from history
   const responseEntry = data.request_history?.find(
-    (h: any) => h.action?.toLowerCase().includes('respond') || h.action?.toLowerCase().includes('cerr')
+    (h: any) =>
+      h.action?.toLowerCase().includes('respond') ||
+      h.action?.toLowerCase().includes('cerr') ||
+      h.action?.toLowerCase().includes('entrega parcial')
   )
 
   return (
@@ -325,19 +330,31 @@ function RequestDetail({ data, onBack }: { data: any; onBack: () => void }) {
       )}
 
 
-      {/* Response box (if responded/closed) */}
-      {hasResponse && responseEntry?.comment && (
-        <div className="rounded-2xl border-2 border-teal-300 bg-gradient-to-br from-teal-50 to-emerald-50 p-5 shadow-sm">
+      {/* Response box (if responded/closed or partial_delivery) */}
+      {(hasResponse || isPartialDelivery) && responseEntry?.comment && (
+        <div className={`rounded-2xl border-2 p-5 shadow-sm ${
+          isPartialDelivery
+            ? 'border-orange-300 bg-gradient-to-br from-orange-50 to-amber-50'
+            : 'border-teal-300 bg-gradient-to-br from-teal-50 to-emerald-50'
+        }`}>
           <div className="flex items-center gap-2 mb-3">
-            <div className="w-8 h-8 rounded-full bg-teal-100 flex items-center justify-center">
-              <MessageSquare className="h-4 w-4 text-teal-600" />
+            <div className={`w-8 h-8 rounded-full flex items-center justify-center ${
+              isPartialDelivery ? 'bg-orange-100' : 'bg-teal-100'
+            }`}>
+              <MessageSquare className={`h-4 w-4 ${isPartialDelivery ? 'text-orange-600' : 'text-teal-600'}`} />
             </div>
             <div>
-              <p className="text-sm font-bold text-teal-800">Respuesta de la Institución</p>
-              <p className="text-xs text-teal-600">{formatCO(new Date(responseEntry.created_at), "d MMM yyyy, HH:mm")}</p>
+              <p className={`text-sm font-bold ${isPartialDelivery ? 'text-orange-900' : 'text-teal-800'}`}>
+                {isPartialDelivery ? 'Entrega Parcial — Seguimiento Activo' : 'Respuesta de la Institución'}
+              </p>
+              <p className={`text-xs ${isPartialDelivery ? 'text-orange-700' : 'text-teal-600'}`}>
+                {formatCO(new Date(responseEntry.created_at), "d MMM yyyy, HH:mm")}
+              </p>
             </div>
           </div>
-          <blockquote className="text-slate-700 text-sm leading-relaxed border-l-4 border-teal-400 pl-4 italic">
+          <blockquote className={`text-slate-700 text-sm leading-relaxed border-l-4 pl-4 italic ${
+            isPartialDelivery ? 'border-orange-400' : 'border-teal-400'
+          }`}>
             "{responseEntry.comment}"
           </blockquote>
         </div>

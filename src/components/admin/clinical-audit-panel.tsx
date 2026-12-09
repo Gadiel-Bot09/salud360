@@ -9,6 +9,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { Input } from '@/components/ui/input'
 import {
   assignRequestToAuditor,
+  returnRequestToAuditor,
   submitAuditDecision,
   revokeDeliveryLink,
 } from '@/app/admin/requests/audit-actions'
@@ -16,6 +17,8 @@ import {
   AUDIT_STATUS_META,
   formatBytes,
   formatAuditorOptionLabel,
+  normalizeAuditStatus,
+  isRequestOpenForAudit,
   type AuditDecision,
   type AuditStatus,
   type DeliveryLinkRecord,
@@ -34,6 +37,8 @@ import {
   Ban,
   Download,
   FileCheck2,
+  RotateCcw,
+  PackageCheck,
 } from 'lucide-react'
 
 export interface AuditorCandidate {
@@ -46,6 +51,7 @@ export interface AuditorCandidate {
 
 interface Props {
   requestId: string
+  requestStatus?: string
   auditStatus: AuditStatus
   assignedAuditorId: string | null
   assignedAuditorName: string | null
@@ -56,6 +62,13 @@ interface Props {
   directDeliveryWithoutAudit: boolean
   directDeliveryReason: string | null
   deliveredAt: string | null
+  partialDeliveredAt?: string | null
+  pendingDocumentsNotes?: string | null
+  auditReturnReason?: string | null
+  auditReturnedAt?: string | null
+  auditReturnedByName?: string | null
+  auditPreviousStatus?: string | null
+  auditReturnCount?: number
   auditors: AuditorCandidate[]
   canAssign: boolean
   canDecide: boolean
@@ -65,6 +78,7 @@ interface Props {
 
 export function ClinicalAuditPanel({
   requestId,
+  requestStatus = 'received',
   auditStatus,
   assignedAuditorId,
   assignedAuditorName,
@@ -74,6 +88,13 @@ export function ClinicalAuditPanel({
   directDeliveryWithoutAudit,
   directDeliveryReason,
   deliveredAt,
+  partialDeliveredAt = null,
+  pendingDocumentsNotes = null,
+  auditReturnReason = null,
+  auditReturnedAt = null,
+  auditReturnedByName = null,
+  auditPreviousStatus = null,
+  auditReturnCount = 0,
   auditors,
   canAssign,
   canDecide,
@@ -91,21 +112,39 @@ export function ClinicalAuditPanel({
   const [assignNotes, setAssignNotes] = useState('')
   const [showAssignForm, setShowAssignForm] = useState(false)
 
+  // Return to Audit form state (Gestión Documental -> Auditoría)
+  const [showReturnForm, setShowReturnForm] = useState(false)
+  const [returnAuditorId, setReturnAuditorId] = useState(initialAuditorId || auditors[0]?.id || '')
+  const [returnReason, setReturnReason] = useState('')
+
   // Decision form state
   const [decision, setDecision] = useState<AuditDecision | null>(null)
   const [authorizedScope, setAuthorizedScope] = useState(auditAuthorizedScope || '')
   const [decisionNotes, setDecisionNotes] = useState(auditDecisionNotes || '')
-  const [notifyPatientOnDeny, setNotifyPatientOnDeny] = useState(true)
+  // Desmarcado por defecto para que Gestión Documental valide la negativa antes de notificar al paciente
+  const [notifyPatientOnDeny, setNotifyPatientOnDeny] = useState(false)
 
   // Feedback
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
   const [copiedId, setCopiedId] = useState<string | null>(null)
 
   const statusMeta = AUDIT_STATUS_META[auditStatus]
+  const isOpen = isRequestOpenForAudit({ status: requestStatus, deliveredAt })
+  const isPartialDelivery = requestStatus === 'partial_delivery'
+  const canReturnToAudit =
+    canAssign &&
+    (auditStatus === 'approved_total' ||
+      auditStatus === 'approved_partial' ||
+      auditStatus === 'denied' ||
+      isPartialDelivery)
 
   const step1Done = true
-  const step2Done = auditStatus === 'approved_total' || auditStatus === 'approved_partial' || auditStatus === 'denied' || directDeliveryWithoutAudit
-  const step3Done = Boolean(deliveredAt)
+  const step2Done =
+    auditStatus === 'approved_total' ||
+    (auditStatus === 'approved_partial' && !isOpen) ||
+    auditStatus === 'denied' ||
+    directDeliveryWithoutAudit
+  const step3Done = Boolean(deliveredAt) || requestStatus === 'responded' || requestStatus === 'closed'
 
   const handleAssign = () => {
     setFeedback(null)
@@ -122,6 +161,28 @@ export function ClinicalAuditPanel({
       setFeedback({ type: 'ok', text: 'Solicitud asignada a Auditoría Médica/Legal correctamente.' })
       setShowAssignForm(false)
       setAssignNotes('')
+      router.refresh()
+    })
+  }
+
+  const handleReturnToAudit = () => {
+    setFeedback(null)
+    startTransition(async () => {
+      const res = await returnRequestToAuditor({
+        requestId,
+        auditorId: returnAuditorId || assignedAuditorId || undefined,
+        reason: returnReason,
+      })
+      if (!res.success) {
+        setFeedback({ type: 'err', text: res.error || 'No se pudo devolver el expediente a Auditoría.' })
+        return
+      }
+      setFeedback({
+        type: 'ok',
+        text: 'Expediente devuelto a Auditoría Médica/Legal para nueva revisión.',
+      })
+      setShowReturnForm(false)
+      setReturnReason('')
       router.refresh()
     })
   }
@@ -207,6 +268,8 @@ export function ClinicalAuditPanel({
             className={`rounded-xl border px-3 py-2.5 ${
               auditStatus === 'denied'
                 ? 'bg-rose-50/70 border-rose-200'
+                : auditStatus === 'returned_to_audit'
+                ? 'bg-orange-50 border-orange-300'
                 : auditStatus === 'approved_partial'
                 ? 'bg-amber-50/70 border-amber-200'
                 : step2Done
@@ -220,22 +283,99 @@ export function ClinicalAuditPanel({
             <p className="text-xs font-semibold text-slate-800 mt-0.5 truncate">
               {directDeliveryWithoutAudit
                 ? 'Envío directo (sin auditoría)'
+                : auditStatus === 'returned_to_audit'
+                ? `↩️ Devuelta${assignedAuditorName ? ` · ${assignedAuditorName}` : ''}`
+                : auditStatus === 'approved_partial' && isOpen
+                ? `Parcial · Falta aprobar resto`
                 : assignedAuditorName
                 ? `${statusMeta.shortLabel} · ${assignedAuditorName}`
                 : statusMeta.shortLabel}
             </p>
           </div>
-          <div className={`rounded-xl border px-3 py-2.5 ${step3Done ? 'bg-emerald-50/70 border-emerald-200' : 'bg-slate-50 border-slate-200'}`}>
+          <div
+            className={`rounded-xl border px-3 py-2.5 ${
+              step3Done
+                ? 'bg-emerald-50/70 border-emerald-200'
+                : isPartialDelivery
+                ? 'bg-orange-50/80 border-orange-300'
+                : 'bg-slate-50 border-slate-200'
+            }`}
+          >
             <p className="text-[10px] font-bold uppercase tracking-wider text-indigo-700">3. Gestión Documental</p>
-            <p className="text-xs font-semibold text-slate-800 mt-0.5">
+            <p className="text-xs font-semibold text-slate-800 mt-0.5 truncate">
               {step3Done
-                ? `Entregada ${formatCO(new Date(deliveredAt!), 'd MMM · HH:mm')}`
+                ? deliveredAt
+                  ? `Entregada ${formatCO(new Date(deliveredAt), 'd MMM · HH:mm')}`
+                  : 'Entregada / Cerrada'
+                : isPartialDelivery
+                ? `🟠 Parcial enviada · Falta resto`
                 : auditStatus === 'approved_total' || auditStatus === 'approved_partial'
                 ? 'Lista para envío →'
+                : auditStatus === 'returned_to_audit'
+                ? 'Esperando re-revisión'
                 : 'Pendiente de envío'}
             </p>
           </div>
         </div>
+
+        {/* Returned to Audit Highlight Banner */}
+        {auditStatus === 'returned_to_audit' && (
+          <div className="rounded-xl border-2 border-orange-300 bg-orange-50 p-4 space-y-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="text-xs font-extrabold uppercase tracking-wider text-orange-900 flex items-center gap-1.5">
+                <RotateCcw className="w-4 h-4 text-orange-600" />
+                Devuelta por Gestión Documental para Re-revisión
+                {auditReturnCount > 0 && (
+                  <span className="text-[10px] font-bold bg-orange-200/80 text-orange-950 px-2 py-0.5 rounded-full">
+                    Devolución #{auditReturnCount}
+                  </span>
+                )}
+              </span>
+              {auditReturnedAt && (
+                <span className="text-[11px] text-orange-800">
+                  {auditReturnedByName ? `${auditReturnedByName} · ` : ''}
+                  {formatCO(new Date(auditReturnedAt), 'd MMM yyyy · HH:mm')}
+                </span>
+              )}
+            </div>
+            {auditPreviousStatus && (
+              <p className="text-[11px] font-semibold text-orange-800">
+                Dictamen anterior: <span className="underline">{AUDIT_STATUS_META[normalizeAuditStatus(auditPreviousStatus)].label}</span>
+              </p>
+            )}
+            {auditReturnReason && (
+              <div className="bg-white/90 rounded-lg border border-orange-200 px-3 py-2 text-xs text-slate-800 whitespace-pre-wrap leading-relaxed">
+                <span className="font-bold text-orange-900">Motivo / Anomalía reportada: </span>
+                {auditReturnReason}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Active Partial Delivery Tracking Banner */}
+        {isPartialDelivery && (
+          <div className="rounded-xl border border-orange-300 bg-orange-50/70 px-4 py-3 text-xs text-orange-950 space-y-1">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <p className="font-bold flex items-center gap-1.5 text-orange-900">
+                <PackageCheck className="w-4 h-4 text-orange-600" />
+                Entrega Parcial enviada — Caso abierto en seguimiento
+              </p>
+              {partialDeliveredAt && (
+                <span className="text-[11px] text-orange-700">
+                  Último envío parcial: {formatCO(new Date(partialDeliveredAt), 'd MMM yyyy · HH:mm')}
+                </span>
+              )}
+            </div>
+            {pendingDocumentsNotes && (
+              <p className="text-orange-900">
+                <strong>Documentación pendiente:</strong> {pendingDocumentsNotes}
+              </p>
+            )}
+            <p className="text-[11px] text-orange-800/90">
+              Este expediente permanece visible en pendientes del Auditor y con reloj SLA activo hasta aprobar y entregar la totalidad del paquete.
+            </p>
+          </div>
+        )}
 
         {/* Current Decision Summary Box */}
         {(auditStatus === 'approved_total' || auditStatus === 'approved_partial' || auditStatus === 'denied') && (
@@ -296,12 +436,30 @@ export function ClinicalAuditPanel({
               size="sm"
               onClick={() => {
                 setShowAssignForm(prev => !prev)
+                setShowReturnForm(false)
                 setDecision(null)
               }}
               className="gap-1.5 border-purple-200 text-purple-800 bg-purple-50/50 hover:bg-purple-100"
             >
               <UserCheck className="w-4 h-4" />
               {assignedAuditorId ? 'Reasignar Auditor' : 'Asignar a Auditor'}
+            </Button>
+          )}
+
+          {canReturnToAudit && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setShowReturnForm(prev => !prev)
+                setShowAssignForm(false)
+                setDecision(null)
+              }}
+              className="gap-1.5 border-orange-300 text-orange-900 bg-orange-50 hover:bg-orange-100 font-semibold"
+            >
+              <RotateCcw className="w-4 h-4" />
+              Devolver a Auditoría
             </Button>
           )}
 
@@ -314,6 +472,7 @@ export function ClinicalAuditPanel({
                 onClick={() => {
                   setDecision(decision === 'approved_total' ? null : 'approved_total')
                   setShowAssignForm(false)
+                  setShowReturnForm(false)
                 }}
                 className={
                   decision === 'approved_total'
@@ -332,6 +491,7 @@ export function ClinicalAuditPanel({
                 onClick={() => {
                   setDecision(decision === 'approved_partial' ? null : 'approved_partial')
                   setShowAssignForm(false)
+                  setShowReturnForm(false)
                 }}
                 className={
                   decision === 'approved_partial'
@@ -350,6 +510,7 @@ export function ClinicalAuditPanel({
                 onClick={() => {
                   setDecision(decision === 'denied' ? null : 'denied')
                   setShowAssignForm(false)
+                  setShowReturnForm(false)
                 }}
                 className={
                   decision === 'denied'
@@ -425,6 +586,69 @@ export function ClinicalAuditPanel({
           </div>
         )}
 
+        {/* Return to Audit Collapsible Form (Gestión Documental -> Auditoría) */}
+        {showReturnForm && (
+          <div className="rounded-xl border-2 border-orange-200 bg-orange-50/70 p-4 space-y-3 animate-in fade-in">
+            <div className="space-y-0.5">
+              <p className="text-xs font-extrabold uppercase tracking-wider text-orange-900 flex items-center gap-1.5">
+                <RotateCcw className="w-3.5 h-3.5 text-orange-600" />
+                Devolver Expediente a Auditoría para Re-revisión
+              </p>
+              <p className="text-[11px] text-orange-800">
+                Usa esta opción si detectaste una anomalía en lo aprobado, una negativa errónea o si ya llegó el documento faltante para nueva autorización.
+              </p>
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-xs font-bold text-orange-950">Auditor destinatario</Label>
+              {auditors.length === 0 ? (
+                <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                  No hay auditores activos configurados en la institución.
+                </div>
+              ) : (
+                <select
+                  value={returnAuditorId}
+                  onChange={e => setReturnAuditorId(e.target.value)}
+                  className="flex h-10 w-full rounded-lg border border-orange-200 bg-white px-3 text-sm focus:outline-none focus:ring-2 focus:ring-orange-500"
+                >
+                  <option value="">— Seleccione el auditor —</option>
+                  {auditors.map(a => (
+                    <option key={a.id} value={a.id}>
+                      {formatAuditorOptionLabel(a)}
+                      {a.id === assignedAuditorId ? ' (Auditor actual)' : ''}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-xs font-bold text-orange-950">
+                Motivo de la devolución / Anomalía detectada <span className="text-red-500">*</span>
+              </Label>
+              <Textarea
+                value={returnReason}
+                onChange={e => setReturnReason(e.target.value)}
+                placeholder="Ej: El poder autenticado sí viene adjunto en la página 3; se solicita reevaluar la negativa. / Anomalía en folios de la HC. / Ya fue cerrada la Epicrisis faltante para aprobación final."
+                className="bg-white min-h-[84px] text-sm border-orange-200"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="ghost" size="sm" onClick={() => setShowReturnForm(false)}>
+                Cancelar
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={isPending || !returnAuditorId || returnReason.trim().length < 10}
+                onClick={handleReturnToAudit}
+                className="bg-orange-600 hover:bg-orange-700 text-white gap-1.5"
+              >
+                {isPending && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                Confirmar Devolución a Auditoría
+              </Button>
+            </div>
+          </div>
+        )}
+
         {/* Auditor Verdict Collapsible Form */}
         {decision && (
           <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-4 space-y-3 animate-in fade-in">
@@ -450,6 +674,8 @@ export function ClinicalAuditPanel({
               <Label className="text-xs font-semibold text-slate-700">
                 {decision === 'denied'
                   ? 'Causal legal / Motivo de la negativa *'
+                  : decision === 'approved_partial'
+                  ? 'Documentos faltantes / Observaciones para Gestión Documental'
                   : 'Observaciones del Auditor (instrucciones para Gestión Documental)'}
               </Label>
               <Textarea
@@ -458,20 +684,28 @@ export function ClinicalAuditPanel({
                 placeholder={
                   decision === 'denied'
                     ? 'Ej: Documentación incompleta — falta carta de autorización autenticada por el titular (Res. 1995/1999).'
-                    : 'Ej: Soportes verificados. Autorizado envío a correo registrado.'
+                    : decision === 'approved_partial'
+                    ? 'Ej: Autorizada Historia Clínica; queda pendiente Epicrisis por cierre médico (enviar en Entrega Parcial).'
+                    : 'Ej: Soportes verificados. Autorizado envío completo al correo registrado.'
                 }
                 className="bg-white min-h-[84px] text-sm"
               />
             </div>
 
             {decision === 'denied' && (
-              <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+              <label className="flex items-start gap-2 text-xs text-slate-700 cursor-pointer bg-white/70 border border-slate-200 rounded-lg px-3 py-2">
                 <input
                   type="checkbox"
                   checked={notifyPatientOnDeny}
                   onChange={e => setNotifyPatientOnDeny(e.target.checked)}
+                  className="mt-0.5"
                 />
-                Notificar inmediatamente la negativa al solicitante por correo y marcar solicitud como Respondida
+                <span>
+                  Notificar inmediatamente la negativa al solicitante por correo y cerrar como Respondida{' '}
+                  <span className="text-slate-500">
+                    (recomendado dejar sin marcar para que Gestión Documental valide primero y pueda devolvértelo si detecta alguna corrección)
+                  </span>
+                </span>
               </label>
             )}
 

@@ -21,10 +21,16 @@ import Link from 'next/link'
 import { ExportButtons } from './export-buttons'
 
 const PAGE_SIZE = 30
-const VALID_FILTERS = ['received', 'delayed', 'processing', 'responded', 'closed', 'escalated', 'all'] as const
+const VALID_FILTERS = ['received', 'delayed', 'processing', 'partial_delivery', 'responded', 'closed', 'escalated', 'all'] as const
 type RequestStatusFilter = (typeof VALID_FILTERS)[number]
 
-export function RequestsTable({ initialData }: { initialData: any[] }) {
+export function RequestsTable({
+    initialData,
+    enableClinicalAudit = false,
+}: {
+    initialData: any[]
+    enableClinicalAudit?: boolean
+}) {
     const router = useRouter()
     const [search, setSearch] = useState('')
     // Filtro predeterminado: "Recibida" para mantener la bandeja limpia y enfocada en pendientes por gestionar
@@ -87,6 +93,7 @@ export function RequestsTable({ initialData }: { initialData: any[] }) {
             received: 0,
             delayed: 0,
             processing: 0,
+            partial_delivery: 0,
             responded: 0,
             closed: 0,
             escalated: 0,
@@ -95,11 +102,12 @@ export function RequestsTable({ initialData }: { initialData: any[] }) {
         for (const req of initialData) {
             if (req.status === 'received') counts.received++
             else if (req.status === 'processing') counts.processing++
+            else if (req.status === 'partial_delivery') counts.partial_delivery++
             else if (req.status === 'responded') counts.responded++
             else if (req.status === 'closed') counts.closed++
             else if (req.status === 'escalated') counts.escalated++
 
-            const isPending = req.status === 'received' || req.status === 'processing' || req.status === 'escalated'
+            const isPending = req.status === 'received' || req.status === 'processing' || req.status === 'partial_delivery' || req.status === 'escalated'
             if (isPending && differenceInDays(todayStart, startOfDay(new Date(req.created_at))) >= 5) {
                 counts.delayed++
             }
@@ -116,7 +124,7 @@ export function RequestsTable({ initialData }: { initialData: any[] }) {
         return initialData.filter((req) => {
             if (!matchesQuery(req, query)) return false
 
-            const isPending = req.status === 'received' || req.status === 'processing' || req.status === 'escalated'
+            const isPending = req.status === 'received' || req.status === 'processing' || req.status === 'partial_delivery' || req.status === 'escalated'
             const daysElapsed = differenceInDays(todayStart, startOfDay(new Date(req.created_at)))
             const isDelayed = isPending && daysElapsed >= 5
 
@@ -148,6 +156,8 @@ export function RequestsTable({ initialData }: { initialData: any[] }) {
                 return <Badge variant="secondary" className="bg-blue-100 text-blue-800 hover:bg-blue-100">Recibida</Badge>
             case 'processing':
                 return <Badge variant="secondary" className="bg-amber-100 text-amber-800 hover:bg-amber-100">En Trámite</Badge>
+            case 'partial_delivery':
+                return <Badge variant="secondary" className="bg-orange-100 text-orange-900 border border-orange-300 hover:bg-orange-100">🟠 Entrega Parcial</Badge>
             case 'responded':
                 return <Badge variant="secondary" className="bg-teal-100 text-teal-800 hover:bg-teal-100">Respondida</Badge>
             case 'closed':
@@ -169,6 +179,7 @@ export function RequestsTable({ initialData }: { initialData: any[] }) {
         { value: 'received',   label: 'Recibidas',           count: statusCounts.received,   activeStyle: 'bg-blue-600 text-white border-blue-600 shadow-sm' },
         { value: 'delayed',    label: '🔴 Atrasadas (+5d)',   count: statusCounts.delayed,    activeStyle: 'bg-red-600 text-white border-red-600 shadow-sm' },
         { value: 'processing', label: 'En Trámite',          count: statusCounts.processing, activeStyle: 'bg-amber-600 text-white border-amber-600 shadow-sm' },
+        ...((enableClinicalAudit || statusCounts.partial_delivery > 0) ? [{ value: 'partial_delivery' as RequestStatusFilter, label: '🟠 Entrega Parcial', count: statusCounts.partial_delivery, activeStyle: 'bg-orange-600 text-white border-orange-600 shadow-sm' }] : []),
         { value: 'responded',  label: 'Respondidas',         count: statusCounts.responded,  activeStyle: 'bg-teal-700 text-white border-teal-700 shadow-sm' },
         { value: 'closed',     label: 'Cerradas',            count: statusCounts.closed,     activeStyle: 'bg-emerald-700 text-white border-emerald-700 shadow-sm' },
         ...(statusCounts.escalated > 0 ? [{ value: 'escalated' as RequestStatusFilter, label: 'Escaladas', count: statusCounts.escalated, activeStyle: 'bg-rose-700 text-white border-rose-700 shadow-sm' }] : []),
@@ -299,7 +310,7 @@ export function RequestsTable({ initialData }: { initialData: any[] }) {
                         ) : (
                             paginated.map((req) => {
                                 // Indicator logic for requests older than 5 days without response
-                                const isPending = req.status === 'received' || req.status === 'processing' || req.status === 'escalated'
+                                const isPending = req.status === 'received' || req.status === 'processing' || req.status === 'partial_delivery' || req.status === 'escalated'
                                 const daysElapsed = differenceInDays(startOfDay(new Date()), startOfDay(new Date(req.created_at)))
                                 const isDelayed = isPending && daysElapsed >= 5
 
@@ -310,6 +321,7 @@ export function RequestsTable({ initialData }: { initialData: any[] }) {
 
                                 let rowClass = "hover:bg-slate-50 transition-colors"
                                 if (isDelayed) rowClass = "bg-red-50 hover:bg-red-100 transition-colors"
+                                else if (req.status === 'partial_delivery') rowClass += " bg-orange-50/40"
                                 else if (req.status === 'processing') rowClass += " bg-amber-50/30"
                                 else if (req.status === 'escalated') rowClass += " bg-red-50/30"
 
@@ -349,7 +361,14 @@ export function RequestsTable({ initialData }: { initialData: any[] }) {
                                             </div>
                                         </TableCell>
                                         <TableCell>
-                                            {getStatusBadge(req.status)}
+                                            <div className="space-y-1">
+                                                {getStatusBadge(req.status)}
+                                                {req.status === 'partial_delivery' && req.pending_documents_notes && (
+                                                    <p className="text-[11px] text-orange-800 font-medium max-w-[190px] truncate" title={req.pending_documents_notes}>
+                                                        Falta: {req.pending_documents_notes}
+                                                    </p>
+                                                )}
+                                            </div>
                                         </TableCell>
                                         <TableCell>
                                             {req.canal === 'presencial' ? (

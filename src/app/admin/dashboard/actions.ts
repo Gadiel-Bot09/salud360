@@ -31,7 +31,9 @@ export async function fetchDashboardMetrics(): Promise<DashboardMetrics | null> 
   const total = requests.length
   const open = requests.filter(r => r.status === 'received').length
   const closed = requests.filter(r => r.status === 'closed' || r.status === 'responded').length
-  const inProgress = requests.filter(r => r.status === 'processing' || r.status === 'escalated').length
+  const inProgress = requests.filter(
+    r => r.status === 'processing' || r.status === 'partial_delivery' || r.status === 'escalated'
+  ).length
   const presencialCount = requests.filter(r => r.canal === 'presencial').length
   const onlineCount = total - presencialCount
 

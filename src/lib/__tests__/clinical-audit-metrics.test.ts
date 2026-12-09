@@ -126,4 +126,68 @@ describe('Clinical Audit KPIs & SLA Watchlist (src/lib/clinical-audit-metrics.ts
     expect(result.slaWatchlist[1].radicado).toBe('RAD-5')
     expect(result.slaWatchlist[1].severity).toBe('warning')
   })
+
+  it('mantiene las Entregas Parciales y Devueltas en pendientes del Auditor, KPIs de calidad y Watchlist SLA', () => {
+    const result = computeClinicalAuditReport({
+      now: fixedNow,
+      slaAlertDays: 5,
+      userNameMap: { aud1: 'Dr. Auditor' },
+      deliveryLinks: [],
+      requests: [
+        {
+          id: 'p1',
+          radicado: 'RAD-PARCIAL',
+          type: 'Historia Clínica',
+          status: 'partial_delivery',
+          created_at: '2026-11-29T10:00:00Z',
+          patient_document_number: '2001',
+          patient_data_json: { fullName: 'Paciente Parcial', 'Tipo de Solicitante': 'Titular (Paciente)' },
+          audit_status: 'approved_partial',
+          assigned_auditor_id: 'aud1',
+          pending_documents_notes: 'Epicrisis de hospitalización',
+          partial_delivered_at: '2026-12-02T10:00:00Z',
+        },
+        {
+          id: 'p2',
+          radicado: 'RAD-DEVUELTA',
+          type: 'Historia Clínica',
+          status: 'processing',
+          created_at: '2026-12-03T10:00:00Z',
+          patient_document_number: '2002',
+          patient_data_json: { fullName: 'Paciente Devuelto', 'Tipo de Solicitante': 'Tercero Autorizado' },
+          audit_status: 'returned_to_audit',
+          assigned_auditor_id: 'aud1',
+          audit_return_count: 2,
+        },
+        {
+          id: 'p3',
+          radicado: 'RAD-NEGADA-ABIERTA',
+          type: 'Historia Clínica',
+          status: 'processing',
+          created_at: '2026-12-01T10:00:00Z',
+          patient_document_number: '2003',
+          patient_data_json: { fullName: 'Paciente Negado', 'Tipo de Solicitante': 'Tercero Autorizado' },
+          audit_status: 'denied',
+          assigned_auditor_id: 'aud1',
+        },
+      ],
+    })
+
+    expect(result.summary.openRequests).toBe(3)
+    expect(result.summary.partialDeliveryOpenCount).toBe(1)
+    expect(result.summary.returnedToAuditCount).toBe(1)
+    expect(result.summary.totalAuditReturns).toBe(2)
+    expect(result.summary.deniedOpenCount).toBe(1)
+    expect(result.summary.criticalCount).toBe(2) // p1 (7d) + p3 (5d)
+
+    const aud1 = result.byAuditor[0]
+    expect(aud1.inProgress).toBe(2) // p1 (approved_partial abierta) + p2 (returned_to_audit)
+    expect(aud1.returnedCount).toBe(1)
+    expect(aud1.pendingPartialCount).toBe(1)
+
+    const partialWatch = result.slaWatchlist.find(w => w.radicado === 'RAD-PARCIAL')!
+    expect(partialWatch.status).toBe('partial_delivery')
+    expect(partialWatch.pendingDocumentsNotes).toBe('Epicrisis de hospitalización')
+    expect(partialWatch.severity).toBe('critical')
+  })
 })

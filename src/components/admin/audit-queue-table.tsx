@@ -5,7 +5,13 @@ import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { differenceInDays, startOfDay } from 'date-fns'
 import { formatCO } from '@/lib/utils'
-import { AUDIT_STATUS_META, formatAuditorOptionLabel, type AuditStatus } from '@/lib/clinical-audit'
+import {
+  AUDIT_STATUS_META,
+  formatAuditorOptionLabel,
+  isRequestOpenForAudit,
+  isPendingForAuditor,
+  type AuditStatus,
+} from '@/lib/clinical-audit'
 import { assignRequestToAuditor } from '@/app/admin/requests/audit-actions'
 import type { AuditorCandidate } from '@/components/admin/clinical-audit-panel'
 import { Button } from '@/components/ui/button'
@@ -28,6 +34,8 @@ import {
   ExternalLink,
   Loader2,
   Filter,
+  RotateCcw,
+  PackageCheck,
 } from 'lucide-react'
 
 export interface AuditQueueRow {
@@ -45,11 +53,17 @@ export interface AuditQueueRow {
   auditAuthorizedScope: string | null
   directDeliveryWithoutAudit: boolean
   deliveredAt: string | null
+  partialDeliveredAt?: string | null
+  pendingDocumentsNotes?: string | null
+  auditReturnReason?: string | null
+  auditReturnCount?: number
 }
 
 type QueueTab =
   | 'unassigned'
   | 'in_audit'
+  | 'returned'
+  | 'partial'
   | 'ready_for_delivery'
   | 'denied'
   | 'critical'
@@ -80,7 +94,10 @@ export function AuditQueueTable({
   const todayStart = startOfDay(new Date())
 
   const isOpen = (r: AuditQueueRow) =>
-    r.status !== 'responded' && r.status !== 'closed' && !r.deliveredAt
+    isRequestOpenForAudit({ status: r.status, deliveredAt: r.deliveredAt })
+
+  const isAuditorPending = (r: AuditQueueRow) =>
+    isPendingForAuditor({ status: r.status, auditStatus: r.auditStatus, deliveredAt: r.deliveredAt })
 
   const daysOpenOf = (r: AuditQueueRow) =>
     Math.max(0, differenceInDays(todayStart, startOfDay(new Date(r.created_at))))
@@ -88,6 +105,8 @@ export function AuditQueueTable({
   const kpis = useMemo(() => {
     let unassigned = 0
     let inAudit = 0
+    let returned = 0
+    let partial = 0
     let myAssigned = 0
     let readyForDelivery = 0
     let denied = 0
@@ -95,14 +114,23 @@ export function AuditQueueTable({
 
     for (const r of rows) {
       const open = isOpen(r)
+      const pendingForAuditor = isAuditorPending(r)
       const days = daysOpenOf(r)
 
       if (open && (r.auditStatus === 'not_required' || r.auditStatus === 'pending_assignment')) {
         unassigned++
       }
-      if (r.auditStatus === 'in_audit') {
+      if (pendingForAuditor) {
         inAudit++
         if (r.assignedAuditorId === currentUserId) myAssigned++
+      } else if (open && r.auditStatus === 'denied' && r.assignedAuditorId === currentUserId) {
+        myAssigned++
+      }
+      if (open && r.auditStatus === 'returned_to_audit') {
+        returned++
+      }
+      if (open && (r.status === 'partial_delivery' || r.auditStatus === 'approved_partial')) {
+        partial++
       }
       if (open && (r.auditStatus === 'approved_total' || r.auditStatus === 'approved_partial')) {
         readyForDelivery++
@@ -115,19 +143,23 @@ export function AuditQueueTable({
       }
     }
 
-    return { unassigned, inAudit, myAssigned, readyForDelivery, denied, critical, all: rows.length }
+    return { unassigned, inAudit, returned, partial, myAssigned, readyForDelivery, denied, critical, all: rows.length }
   }, [rows, currentUserId, slaAlertDays])
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
-    return rows.filter(r => {
+    const matched = rows.filter(r => {
       if (onlyMine && r.assignedAuditorId !== currentUserId) return false
 
       const open = isOpen(r)
       if (activeTab === 'unassigned') {
         if (!open || (r.auditStatus !== 'not_required' && r.auditStatus !== 'pending_assignment')) return false
       } else if (activeTab === 'in_audit') {
-        if (r.auditStatus !== 'in_audit') return false
+        if (!isAuditorPending(r)) return false
+      } else if (activeTab === 'returned') {
+        if (!open || r.auditStatus !== 'returned_to_audit') return false
+      } else if (activeTab === 'partial') {
+        if (!open || (r.status !== 'partial_delivery' && r.auditStatus !== 'approved_partial')) return false
       } else if (activeTab === 'ready_for_delivery') {
         if (!open || (r.auditStatus !== 'approved_total' && r.auditStatus !== 'approved_partial')) return false
       } else if (activeTab === 'denied') {
@@ -142,9 +174,21 @@ export function AuditQueueTable({
         r.patientName.toLowerCase().includes(q) ||
         r.patientDocument.toLowerCase().includes(q) ||
         (r.applicantType || '').toLowerCase().includes(q) ||
-        (r.assignedAuditorName || '').toLowerCase().includes(q)
+        (r.assignedAuditorName || '').toLowerCase().includes(q) ||
+        (r.pendingDocumentsNotes || '').toLowerCase().includes(q)
       )
     })
+
+    // Priorizar devueltas y luego mayor antigüedad en colas activas
+    if (activeTab === 'in_audit' || activeTab === 'returned' || activeTab === 'partial' || activeTab === 'critical') {
+      return [...matched].sort((a, b) => {
+        const aRet = a.auditStatus === 'returned_to_audit' ? 1 : 0
+        const bRet = b.auditStatus === 'returned_to_audit' ? 1 : 0
+        if (aRet !== bRet) return bRet - aRet
+        return new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+      })
+    }
+    return matched
   }, [rows, activeTab, onlyMine, search, currentUserId, slaAlertDays])
 
   const handleQuickAssign = (requestId: string) => {
@@ -164,8 +208,10 @@ export function AuditQueueTable({
   }
 
   const tabs: Array<{ id: QueueTab; label: string; count: number; color: string; icon: React.ElementType }> = [
+    { id: 'in_audit', label: 'Pendientes Auditoría', count: kpis.inAudit, color: 'border-purple-200 bg-purple-50/70 text-purple-900', icon: UserCheck },
+    { id: 'returned', label: 'Devueltas', count: kpis.returned, color: 'border-orange-300 bg-orange-50 text-orange-950', icon: RotateCcw },
+    { id: 'partial', label: 'Entregas Parciales', count: kpis.partial, color: 'border-amber-300 bg-amber-50/80 text-amber-950', icon: PackageCheck },
     { id: 'unassigned', label: 'Por Asignar', count: kpis.unassigned, color: 'border-sky-200 bg-sky-50/70 text-sky-900', icon: Clock },
-    { id: 'in_audit', label: 'En Auditoría', count: kpis.inAudit, color: 'border-purple-200 bg-purple-50/70 text-purple-900', icon: UserCheck },
     { id: 'ready_for_delivery', label: 'Listas para Envío', count: kpis.readyForDelivery, color: 'border-emerald-200 bg-emerald-50/70 text-emerald-900', icon: CheckCircle2 },
     { id: 'denied', label: 'Negadas', count: kpis.denied, color: 'border-rose-200 bg-rose-50/70 text-rose-900', icon: XCircle },
     { id: 'critical', label: `Críticas (+${slaAlertDays}d)`, count: kpis.critical, color: 'border-red-300 bg-red-50 text-red-900', icon: AlertTriangle },
@@ -175,7 +221,7 @@ export function AuditQueueTable({
   return (
     <div className="space-y-5">
       {/* KPI Filter Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-8 gap-2.5">
         {tabs.map(t => {
           const Icon = t.icon
           const active = activeTab === t.id
@@ -217,7 +263,7 @@ export function AuditQueueTable({
               checked={onlyMine}
               onChange={e => setOnlyMine(e.target.checked)}
             />
-            Solo mis asignadas ({kpis.myAssigned})
+            Solo mis pendientes ({kpis.myAssigned})
           </label>
           <span className="text-xs text-slate-400 font-medium">
             Mostrando {filtered.length} expediente{filtered.length === 1 ? '' : 's'}
@@ -278,18 +324,45 @@ export function AuditQueueTable({
                       )}
                     </TableCell>
 
-                    <TableCell className="align-top">
-                      <span className={`inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${meta.badgeClass}`}>
-                        <span className={`w-1.5 h-1.5 rounded-full ${meta.dotClass}`} />
-                        {meta.shortLabel}
-                      </span>
+                    <TableCell className="align-top space-y-1">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className={`inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${meta.badgeClass}`}>
+                          <span className={`w-1.5 h-1.5 rounded-full ${meta.dotClass}`} />
+                          {meta.shortLabel}
+                        </span>
+                        {r.status === 'partial_delivery' && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-orange-100 text-orange-900 border border-orange-300">
+                            🟠 Entrega Parcial
+                          </span>
+                        )}
+                        {r.auditStatus === 'denied' && open && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200">
+                            Pendiente cierre
+                          </span>
+                        )}
+                      </div>
+                      {r.auditStatus === 'returned_to_audit' && r.auditReturnReason && (
+                        <p className="text-[11px] text-orange-900 bg-orange-50 border border-orange-200 rounded px-2 py-1 max-w-xs line-clamp-2">
+                          <strong>Devuelta:</strong> {r.auditReturnReason}
+                        </p>
+                      )}
+                      {r.pendingDocumentsNotes && open && (
+                        <p className="text-[11px] text-orange-800 font-semibold max-w-xs line-clamp-2">
+                          Falta entregar: {r.pendingDocumentsNotes}
+                        </p>
+                      )}
                       {r.auditAuthorizedScope && (
-                        <p className="text-[11px] text-amber-800 mt-1 max-w-xs line-clamp-2">
-                          Alcance: {r.auditAuthorizedScope}
+                        <p className="text-[11px] text-amber-800 max-w-xs line-clamp-2">
+                          Autorizado: {r.auditAuthorizedScope}
+                        </p>
+                      )}
+                      {r.auditStatus === 'approved_partial' && open && (
+                        <p className="text-[10px] font-semibold text-purple-700">
+                          Pendiente aprobar totalidad del paquete
                         </p>
                       )}
                       {r.directDeliveryWithoutAudit && (
-                        <p className="text-[10px] font-semibold text-sky-700 mt-1">
+                        <p className="text-[10px] font-semibold text-sky-700">
                           Envío directo Gestión Doc.
                         </p>
                       )}

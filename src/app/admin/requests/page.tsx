@@ -96,7 +96,10 @@ export default async function RequestsPage() {
 
             {/* Table + Toolbar */}
             <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-6">
-                <RequestsTable initialData={mappedRequests} />
+                <RequestsTable
+                    initialData={mappedRequests}
+                    enableClinicalAudit={instModules.clinical_history_audit}
+                />
             </div>
         </div>
     )

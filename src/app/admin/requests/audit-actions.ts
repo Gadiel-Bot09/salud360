@@ -4,7 +4,7 @@ import { createClient } from '@/lib/supabase/server'
 import { createClient as createAdminClient } from '@supabase/supabase-js'
 import { revalidatePath } from 'next/cache'
 import { sendStatusUpdateEmail } from '@/lib/brevo'
-import { AUDIT_STATUS_META, canUserActAsAuditor, type AuditDecision } from '@/lib/clinical-audit'
+import { AUDIT_STATUS_META, canUserActAsAuditor, normalizeAuditStatus, type AuditDecision } from '@/lib/clinical-audit'
 
 function getAdminSupabase() {
   return createAdminClient(
@@ -94,7 +94,12 @@ export async function assignRequestToAuditor(params: {
   }
 
   const auditorName = auditorRow.full_name || auditorRow.email || 'Auditor'
-  const nextStatus = reqRow.status === 'received' ? 'processing' : reqRow.status
+  const nextStatus =
+    reqRow.status === 'partial_delivery'
+      ? 'partial_delivery'
+      : reqRow.status === 'received' || reqRow.status === 'responded' || reqRow.status === 'closed'
+      ? 'processing'
+      : reqRow.status
   const nowIso = new Date().toISOString()
 
   const { error: updateErr } = await admin
@@ -107,6 +112,7 @@ export async function assignRequestToAuditor(params: {
       audit_decision_notes: null,
       audit_authorized_scope: null,
       status: nextStatus,
+      ...(nextStatus !== 'partial_delivery' ? { delivered_at: null } : {}),
       updated_at: nowIso,
     })
     .eq('id', reqRow.id)
@@ -131,6 +137,127 @@ export async function assignRequestToAuditor(params: {
   revalidatePath(`/admin/requests/${reqRow.id}`)
   revalidatePath('/admin/requests')
   revalidatePath('/admin/audit')
+  revalidatePath('/admin/reports')
+
+  return { success: true }
+}
+
+/**
+ * Permite a Gestión Documental / Admin devolver un expediente ya dictaminado
+ * (Aprobado Total, Aprobado Parcial o Negado) de vuelta a Auditoría Médica/Legal
+ * por anomalía en documentos, objeción a negativa errónea o llegada de documentos faltantes.
+ */
+export async function returnRequestToAuditor(params: {
+  requestId: string
+  auditorId?: string
+  reason: string
+}) {
+  const caller = await getCallerAuthContext()
+  if (!caller) return { success: false, error: 'Sesión no válida.' }
+
+  if (!caller.hasPerm('audit.assign') && !caller.hasPerm('documental.deliver') && !caller.hasPerm('requests.edit')) {
+    return { success: false, error: 'No tienes permisos para devolver expedientes a Auditoría.' }
+  }
+
+  const trimmedReason = (params.reason || '').trim()
+  if (trimmedReason.length < 10) {
+    return {
+      success: false,
+      error: 'Debes registrar el motivo de la devolución a Auditoría (mínimo 10 caracteres).',
+    }
+  }
+
+  const admin = getAdminSupabase()
+  const { data: reqRowRaw, error: reqFetchErr } = await admin
+    .from('requests')
+    .select('id, institution_id, status, radicado, audit_status, assigned_auditor_id, audit_return_count')
+    .eq('id', params.requestId)
+    .single()
+
+  if (reqFetchErr && reqFetchErr.message?.toLowerCase().includes('audit_return_count')) {
+    return {
+      success: false,
+      error: 'Falta aplicar la migración SQL de Fase 3B (20261209_partial_delivery_and_audit_return.sql) en la base de datos.',
+    }
+  }
+
+  const reqRow = reqRowRaw as any
+  if (!reqRow) return { success: false, error: 'Solicitud no encontrada.' }
+  if (!caller.isSuperAdmin && caller.institutionId !== reqRow.institution_id) {
+    return { success: false, error: 'Sin acceso a esta institución.' }
+  }
+
+  const targetAuditorId = params.auditorId || reqRow.assigned_auditor_id
+  if (!targetAuditorId) {
+    return { success: false, error: 'Debes seleccionar el Auditor al cual devolver el expediente.' }
+  }
+
+  const { data: auditorRow } = await admin
+    .from('users')
+    .select('id, full_name, email, institution_id, active, roles(name, permissions)')
+    .eq('id', targetAuditorId)
+    .single()
+
+  if (!auditorRow || (auditorRow.institution_id && auditorRow.institution_id !== reqRow.institution_id)) {
+    return { success: false, error: 'El auditor seleccionado no pertenece a esta institución.' }
+  }
+  if (auditorRow.active === false) {
+    return { success: false, error: 'El auditor seleccionado está inactivo.' }
+  }
+  const auditorRoleRaw = (auditorRow as any).roles
+  const auditorRole = Array.isArray(auditorRoleRaw) ? auditorRoleRaw[0] : auditorRoleRaw
+  if (!canUserActAsAuditor(auditorRole?.name, auditorRole?.permissions)) {
+    return {
+      success: false,
+      error: 'El usuario seleccionado no tiene rol ni permiso de Auditoría (audit.decide).',
+    }
+  }
+
+  const auditorName = auditorRow.full_name || auditorRow.email || 'Auditor'
+  const prevAuditStatus = normalizeAuditStatus(reqRow.audit_status)
+  const prevAuditLabel = AUDIT_STATUS_META[prevAuditStatus].label
+  const nextStatus = reqRow.status === 'partial_delivery' ? 'partial_delivery' : 'processing'
+  const nowIso = new Date().toISOString()
+
+  const { error: updateErr } = await admin
+    .from('requests')
+    .update({
+      audit_status: 'returned_to_audit',
+      assigned_auditor_id: auditorRow.id,
+      audit_assigned_at: nowIso,
+      audit_decided_at: null,
+      audit_return_reason: trimmedReason,
+      audit_returned_at: nowIso,
+      audit_returned_by: caller.userId,
+      audit_return_count: Number(reqRow.audit_return_count || 0) + 1,
+      audit_previous_status: prevAuditStatus,
+      status: nextStatus,
+      ...(nextStatus !== 'partial_delivery' ? { delivered_at: null } : {}),
+      updated_at: nowIso,
+    })
+    .eq('id', reqRow.id)
+
+  if (updateErr) {
+    console.error('returnRequestToAuditor error:', updateErr)
+    return {
+      success: false,
+      error: 'No se pudo devolver el expediente a Auditoría. Verifica que la migración SQL 20261209_partial_delivery_and_audit_return.sql esté aplicada.',
+    }
+  }
+
+  await admin.from('request_history').insert({
+    request_id: reqRow.id,
+    action: `Devuelta a Auditoría por Gestión Documental (${auditorName})`,
+    from_status: reqRow.status,
+    to_status: nextStatus,
+    user_id: caller.userId,
+    comment: `[Dictamen anterior: ${prevAuditLabel}]\nMotivo de devolución: ${trimmedReason}`,
+  })
+
+  revalidatePath(`/admin/requests/${reqRow.id}`)
+  revalidatePath('/admin/requests')
+  revalidatePath('/admin/audit')
+  revalidatePath('/admin/reports')
 
   return { success: true }
 }
@@ -247,6 +374,7 @@ export async function submitAuditDecision(params: {
   revalidatePath(`/admin/requests/${reqRow.id}`)
   revalidatePath('/admin/requests')
   revalidatePath('/admin/audit')
+  revalidatePath('/admin/reports')
 
   return { success: true }
 }

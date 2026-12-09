@@ -7,6 +7,8 @@ import {
   filterEligibleAuditors,
   canUserActAsAuditor,
   formatAuditorOptionLabel,
+  isRequestOpenForAudit,
+  isPendingForAuditor,
 } from '../clinical-audit'
 
 const MB = 1024 * 1024
@@ -207,5 +209,70 @@ describe('Clinical Audit Governance & Hybrid Delivery (src/lib/clinical-audit.ts
     expect(
       formatAuditorOptionLabel({ full_name: null, email: 'auditor@clinica.com', role_name: 'Auditor' })
     ).toBe('auditor@clinica.com')
+  })
+
+  it('valida Entrega Parcial (partial_delivery) y bloquea envíos mientras esté Devuelta a Auditoría (returned_to_audit)', () => {
+    // Exige describir documento faltante para Entrega Parcial
+    const missingPending = validateDocumentalDelivery({
+      auditModuleEnabled: true,
+      auditStatus: 'approved_partial',
+      newStatus: 'partial_delivery',
+      hasAttachments: true,
+      directWithoutAudit: false,
+      pendingDocumentsNotes: '',
+    })
+    expect(missingPending.allowed).toBe(false)
+
+    // Permite Entrega Parcial cuando viene de Aprobación Parcial con nota de faltante
+    const validPartial = validateDocumentalDelivery({
+      auditModuleEnabled: true,
+      auditStatus: 'approved_partial',
+      newStatus: 'partial_delivery',
+      hasAttachments: true,
+      directWithoutAudit: false,
+      pendingDocumentsNotes: 'Epicrisis de hospitalización',
+    })
+    expect(validPartial.allowed).toBe(true)
+    expect(validPartial.mode).toBe('audit_approved')
+
+    // Bloquea Entrega Parcial si fue Negada
+    const deniedPartial = validateDocumentalDelivery({
+      auditModuleEnabled: true,
+      auditStatus: 'denied',
+      newStatus: 'partial_delivery',
+      hasAttachments: false,
+      directWithoutAudit: false,
+      pendingDocumentsNotes: 'Epicrisis',
+    })
+    expect(deniedPartial.allowed).toBe(false)
+
+    // Bloquea envío si fue Devuelta a Auditoría
+    const returnedBlocked = validateDocumentalDelivery({
+      auditModuleEnabled: true,
+      auditStatus: 'returned_to_audit',
+      newStatus: 'responded',
+      hasAttachments: true,
+      directWithoutAudit: false,
+    })
+    expect(returnedBlocked.allowed).toBe(false)
+    expect(returnedBlocked.error).toContain('devuelto a Auditoría')
+  })
+
+  it('mantiene abierto el expediente y pendiente para el Auditor en Entrega Parcial y Devuelta hasta aprobar totalidad o cerrar', () => {
+    // Entrega Parcial con Aprobación Parcial: SIGUE abierta y SIGUE pendiente para el Auditor
+    expect(isRequestOpenForAudit({ status: 'partial_delivery', deliveredAt: null })).toBe(true)
+    expect(isPendingForAuditor({ status: 'partial_delivery', auditStatus: 'approved_partial', deliveredAt: null })).toBe(true)
+
+    // Devuelta a Auditoría: SIGUE pendiente para el Auditor
+    expect(isPendingForAuditor({ status: 'processing', auditStatus: 'returned_to_audit', deliveredAt: null })).toBe(true)
+    expect(isPendingForAuditor({ status: 'partial_delivery', auditStatus: 'returned_to_audit', deliveredAt: null })).toBe(true)
+
+    // Cuando el Auditor ya aprobó Total (falta que Gestión Doc envíe el resto): abierta, pero ya no pendiente para Auditor
+    expect(isRequestOpenForAudit({ status: 'partial_delivery', deliveredAt: null })).toBe(true)
+    expect(isPendingForAuditor({ status: 'partial_delivery', auditStatus: 'approved_total', deliveredAt: null })).toBe(false)
+
+    // Cuando Gestión Doc cierra como Respondida (ej. parcial definitiva o entrega completa): deja de estar pendiente
+    expect(isRequestOpenForAudit({ status: 'responded', deliveredAt: '2026-12-09T12:00:00Z' })).toBe(false)
+    expect(isPendingForAuditor({ status: 'responded', auditStatus: 'approved_partial', deliveredAt: '2026-12-09T12:00:00Z' })).toBe(false)
   })
 })

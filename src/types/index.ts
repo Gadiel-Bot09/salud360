@@ -2,7 +2,7 @@ import type { InstitutionModules, InstitutionModuleSettings } from '@/lib/module
 
 export type Role = 'Super Admin' | 'Admin Institución' | 'Gestor' | 'Auditor' | 'Paciente';
 
-export type RequestStatus = 'received' | 'processing' | 'responded' | 'closed' | 'escalated';
+export type RequestStatus = 'received' | 'processing' | 'partial_delivery' | 'responded' | 'closed' | 'escalated';
 
 export interface InstitutionSettingsJson {
   seasonal_theme?: string;

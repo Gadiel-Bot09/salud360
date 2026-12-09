@@ -52,6 +52,8 @@ interface Props {
   enableClinicalAudit?: boolean
   auditStatus?: AuditStatus
   auditAuthorizedScope?: string | null
+  auditDecisionNotes?: string | null
+  existingPendingDocumentsNotes?: string | null
   enableHybridDelivery?: boolean
   hybridThresholdMB?: number
   deliveryLinkExpiryDays?: number
@@ -71,6 +73,8 @@ export function StatusManagementForm({
   enableClinicalAudit = false,
   auditStatus = 'not_required',
   auditAuthorizedScope = null,
+  auditDecisionNotes = null,
+  existingPendingDocumentsNotes = null,
   enableHybridDelivery = false,
   hybridThresholdMB = 8,
   deliveryLinkExpiryDays = 15,
@@ -94,6 +98,9 @@ export function StatusManagementForm({
   const [selectedFiles, setSelectedFiles]         = useState<File[]>([])
   const [directWithoutAudit, setDirectWithoutAudit] = useState(false)
   const [directReason, setDirectReason]           = useState('')
+  const [pendingDocumentsNotes, setPendingDocumentsNotes] = useState(
+    existingPendingDocumentsNotes || (auditStatus === 'approved_partial' && auditDecisionNotes ? auditDecisionNotes : '')
+  )
   const [formError, setFormError]                 = useState<string | null>(null)
   const [uploadProgress, setUploadProgress]       = useState<string | null>(null)
   const [done, setDone]                           = useState(false)
@@ -174,6 +181,10 @@ export function StatusManagementForm({
     const files = Array.from(e.target.files || [])
     if (files.length > 0) {
       setSelectedFiles(prev => [...prev, ...files])
+      if (enableClinicalAudit && auditStatus === 'approved_partial' && (status === 'received' || status === 'processing')) {
+        setStatus('partial_delivery')
+        setAutoSwitched(true)
+      }
     }
     if (fileInputRef.current) fileInputRef.current.value = ''
   }
@@ -195,6 +206,7 @@ export function StatusManagementForm({
       hasAttachments: selectedFiles.length > 0,
       directWithoutAudit,
       directReason,
+      pendingDocumentsNotes,
     })
 
     if (!deliveryCheck.allowed) {
@@ -213,6 +225,7 @@ export function StatusManagementForm({
     fd.set('appt_branch_address', apptBranchAddress)
     fd.set('direct_without_audit', directWithoutAudit ? 'true' : 'false')
     fd.set('direct_delivery_reason', directReason.trim())
+    fd.set('pending_documents_notes', status === 'partial_delivery' ? pendingDocumentsNotes.trim() : '')
 
     setIsLoading(true)
     setIsTakingLong(false)
@@ -312,7 +325,12 @@ export function StatusManagementForm({
       return hasAppointment ? '¡Cita asignada y notificada!' : '¡Guardado y notificado!'
     }
     if (enableHybridDelivery && hybridEval.mode === 'secure_link') {
-      return 'Emitir Enlace Seguro y Notificar'
+      return status === 'partial_delivery'
+        ? 'Emitir Enlace Parcial y Notificar'
+        : 'Emitir Enlace Seguro y Notificar'
+    }
+    if (status === 'partial_delivery') {
+      return 'Enviar Entrega Parcial y Notificar'
     }
     return hasAppointment ? 'Guardar Cita y Notificar' : 'Guardar y Notificar'
   }
@@ -324,8 +342,12 @@ export function StatusManagementForm({
         <div className="flex items-center justify-between gap-2">
           <Label className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Nuevo Estado</Label>
           {autoSwitched && (
-            <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-teal-700 bg-teal-50 border border-teal-200 px-2 py-0.5 rounded-full">
-              <Sparkles className="w-2.5 h-2.5" /> Auto: Respondida
+            <span className={`inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
+              status === 'partial_delivery'
+                ? 'text-orange-800 bg-orange-50 border-orange-200'
+                : 'text-teal-700 bg-teal-50 border-teal-200'
+            }`}>
+              <Sparkles className="w-2.5 h-2.5" /> Auto: {status === 'partial_delivery' ? 'Entrega Parcial' : 'Respondida'}
             </span>
           )}
         </div>
@@ -343,11 +365,31 @@ export function StatusManagementForm({
           <SelectContent>
             <SelectItem value="received">🔵 Recibida</SelectItem>
             <SelectItem value="processing">🟡 En Trámite</SelectItem>
-            <SelectItem value="responded">✅ Respondida — Notifica al paciente</SelectItem>
+            {(enableClinicalAudit || currentStatus === 'partial_delivery') && (
+              <SelectItem value="partial_delivery">🟠 Entrega Parcial — Notifica y deja pendiente</SelectItem>
+            )}
+            <SelectItem value="responded">✅ Respondida — Notifica y cierra</SelectItem>
             <SelectItem value="closed">🟢 Cerrada</SelectItem>
             <SelectItem value="escalated">🔴 Escalada</SelectItem>
           </SelectContent>
         </Select>
+
+        {status === 'partial_delivery' && (
+          <div className="rounded-xl border border-orange-300 bg-orange-50/80 p-3 space-y-1.5 mt-2">
+            <Label className="text-xs font-bold text-orange-950">
+              Documento(s) pendiente(s) por entregar <span className="text-red-500">*</span>
+            </Label>
+            <Input
+              value={pendingDocumentsNotes}
+              onChange={e => setPendingDocumentsNotes(e.target.value)}
+              placeholder="Ej: Epicrisis de hospitalización (pendiente cierre médico)"
+              className="h-9 text-xs bg-white border-orange-200"
+            />
+            <p className="text-[11px] text-orange-800 leading-snug">
+              El paciente recibirá el correo con los documentos de esta entrega, pero el caso <strong>seguirá abierto</strong> con alertas SLA y pendiente en Auditoría hasta entregar el faltante.
+            </p>
+          </div>
+        )}
       </div>
 
       {/* ── 1. Appointment toggle (only when appointments module is enabled) ─ */}
@@ -597,6 +639,15 @@ export function StatusManagementForm({
                 Aprobación Parcial del Auditor
               </p>
               {auditAuthorizedScope && <p className="leading-snug">Enviar solo: {auditAuthorizedScope}</p>}
+              <p className="text-[10px] text-amber-800 leading-snug">
+                Si queda un documento pendiente (ej. Epicrisis), selecciona <strong>🟠 Entrega Parcial</strong> para notificar al paciente sin cerrar el seguimiento.
+              </p>
+            </div>
+          )}
+          {auditStatus === 'returned_to_audit' && (
+            <div className="rounded-xl border border-orange-300 bg-orange-50 px-3 py-2 text-[11px] text-orange-900 flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-orange-600 shrink-0 mt-0.5" />
+              <span>Devuelta a Auditoría — espera el nuevo dictamen del Auditor antes de enviar documentos al paciente.</span>
             </div>
           )}
           {auditStatus === 'denied' && (

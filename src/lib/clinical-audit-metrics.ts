@@ -1,5 +1,10 @@
 import { differenceInDays, differenceInMinutes, startOfDay } from 'date-fns'
-import { normalizeAuditStatus, type AuditStatus } from '@/lib/clinical-audit'
+import {
+  normalizeAuditStatus,
+  isRequestOpenForAudit,
+  isPendingForAuditor,
+  type AuditStatus,
+} from '@/lib/clinical-audit'
 
 export interface RawAuditRequestRow {
   id: string
@@ -16,6 +21,9 @@ export interface RawAuditRequestRow {
   audit_decided_at?: string | null
   direct_delivery_without_audit?: boolean | null
   delivered_at?: string | null
+  partial_delivered_at?: string | null
+  pending_documents_notes?: string | null
+  audit_return_count?: number | null
 }
 
 export interface RawDeliveryLinkMetricRow {
@@ -31,6 +39,10 @@ export interface AuditExecutiveSummary {
   openRequests: number
   deliveredRequests: number
   inAuditCount: number
+  returnedToAuditCount: number
+  partialDeliveryOpenCount: number
+  deniedOpenCount: number
+  totalAuditReturns: number
   unassignedOpenCount: number
   approvedTotalCount: number
   approvedPartialCount: number
@@ -51,6 +63,8 @@ export interface AuditorProductivityRow {
   auditorName: string
   totalAssigned: number
   inProgress: number
+  returnedCount: number
+  pendingPartialCount: number
   approvedTotal: number
   approvedPartial: number
   denied: number
@@ -76,8 +90,10 @@ export interface SlaWatchlistRow {
   patientName: string
   patientDocument: string
   applicantType: string
+  status: string
   auditStatus: AuditStatus
   assignedAuditorName: string
+  pendingDocumentsNotes: string | null
   createdAt: string
   daysOpen: number
   severity: 'critical' | 'warning' | 'ok'
@@ -113,6 +129,10 @@ export function computeClinicalAuditReport(params: {
   let openRequests = 0
   let deliveredRequests = 0
   let inAuditCount = 0
+  let returnedToAuditCount = 0
+  let partialDeliveryOpenCount = 0
+  let deniedOpenCount = 0
+  let totalAuditReturns = 0
   let unassignedOpenCount = 0
   let approvedTotalCount = 0
   let approvedPartialCount = 0
@@ -130,6 +150,8 @@ export function computeClinicalAuditReport(params: {
       auditorName: string
       totalAssigned: number
       inProgress: number
+      returnedCount: number
+      pendingPartialCount: number
       approvedTotal: number
       approvedPartial: number
       denied: number
@@ -142,15 +164,23 @@ export function computeClinicalAuditReport(params: {
 
   for (const r of params.requests) {
     const auditStatus = normalizeAuditStatus(r.audit_status)
-    const isDelivered = Boolean(r.delivered_at) || r.status === 'responded' || r.status === 'closed'
-    const isOpen = !isDelivered
+    const isOpen = isRequestOpenForAudit({ status: r.status, deliveredAt: r.delivered_at })
+    const isDelivered = !isOpen
     const createdDate = new Date(r.created_at)
     const daysOpen = Math.max(0, differenceInDays(todayStart, startOfDay(createdDate)))
+
+    totalAuditReturns += Math.max(0, Number(r.audit_return_count || 0))
 
     if (isOpen) {
       openRequests++
       if (auditStatus === 'not_required' || auditStatus === 'pending_assignment') {
         unassignedOpenCount++
+      }
+      if (r.status === 'partial_delivery' || auditStatus === 'approved_partial') {
+        partialDeliveryOpenCount++
+      }
+      if (auditStatus === 'denied') {
+        deniedOpenCount++
       }
       if (daysOpen >= slaAlertDays) {
         criticalCount++
@@ -164,7 +194,8 @@ export function computeClinicalAuditReport(params: {
       }
     }
 
-    if (auditStatus === 'in_audit') inAuditCount++
+    if (auditStatus === 'in_audit' || auditStatus === 'returned_to_audit') inAuditCount++
+    if (auditStatus === 'returned_to_audit') returnedToAuditCount++
     if (auditStatus === 'approved_total') approvedTotalCount++
     if (auditStatus === 'approved_partial') approvedPartialCount++
     if (auditStatus === 'denied') deniedCount++
@@ -191,6 +222,8 @@ export function computeClinicalAuditReport(params: {
           auditorName: params.userNameMap[uid] || 'Auditor',
           totalAssigned: 0,
           inProgress: 0,
+          returnedCount: 0,
+          pendingPartialCount: 0,
           approvedTotal: 0,
           approvedPartial: 0,
           denied: 0,
@@ -199,7 +232,11 @@ export function computeClinicalAuditReport(params: {
         auditorMap.set(uid, entry)
       }
       entry.totalAssigned++
-      if (auditStatus === 'in_audit') entry.inProgress++
+      if (isPendingForAuditor({ status: r.status, auditStatus, deliveredAt: r.delivered_at })) {
+        entry.inProgress++
+      }
+      if (auditStatus === 'returned_to_audit') entry.returnedCount++
+      if (isOpen && auditStatus === 'approved_partial') entry.pendingPartialCount++
       if (auditStatus === 'approved_total') entry.approvedTotal++
       if (auditStatus === 'approved_partial') entry.approvedPartial++
       if (auditStatus === 'denied') entry.denied++
@@ -248,10 +285,12 @@ export function computeClinicalAuditReport(params: {
         patientName: pJson.fullName || pJson['Nombre Completo'] || 'Sin nombre',
         patientDocument: r.patient_document_number || '—',
         applicantType,
+        status: r.status,
         auditStatus,
         assignedAuditorName: r.assigned_auditor_id
           ? (params.userNameMap[r.assigned_auditor_id] || 'Auditor')
           : 'Sin asignar',
+        pendingDocumentsNotes: r.pending_documents_notes || null,
         createdAt: r.created_at,
         daysOpen,
         severity,
@@ -285,6 +324,8 @@ export function computeClinicalAuditReport(params: {
         auditorName: a.auditorName,
         totalAssigned: a.totalAssigned,
         inProgress: a.inProgress,
+        returnedCount: a.returnedCount,
+        pendingPartialCount: a.pendingPartialCount,
         approvedTotal: a.approvedTotal,
         approvedPartial: a.approvedPartial,
         denied: a.denied,
@@ -309,6 +350,10 @@ export function computeClinicalAuditReport(params: {
       openRequests,
       deliveredRequests,
       inAuditCount,
+      returnedToAuditCount,
+      partialDeliveryOpenCount,
+      deniedOpenCount,
+      totalAuditReturns,
       unassignedOpenCount,
       approvedTotalCount,
       approvedPartialCount,

@@ -74,10 +74,14 @@ export function ClinicalAuditReport({ initialData, onFilter }: Props) {
       { Indicador: 'Total Solicitudes', Valor: s.totalRequests },
       { Indicador: 'Abiertas (Pendientes)', Valor: s.openRequests },
       { Indicador: 'Entregadas / Respondidas', Valor: s.deliveredRequests },
-      { Indicador: 'En Revisión de Auditoría', Valor: s.inAuditCount },
+      { Indicador: 'En Revisión / Devueltas Auditoría', Valor: s.inAuditCount },
+      { Indicador: 'Devueltas a Auditoría (activas)', Valor: s.returnedToAuditCount },
+      { Indicador: 'Total Devoluciones Registradas', Valor: s.totalAuditReturns },
+      { Indicador: 'Entregas Parciales Abiertas (con faltante)', Valor: s.partialDeliveryOpenCount },
       { Indicador: 'Aprobación Total', Valor: s.approvedTotalCount },
       { Indicador: 'Aprobación Parcial', Valor: s.approvedPartialCount },
       { Indicador: 'Negadas por Auditoría', Valor: s.deniedCount },
+      { Indicador: 'Negadas Abiertas (pendientes de cierre)', Valor: s.deniedOpenCount },
       { Indicador: 'Entregas Directas (Sin Auditoría)', Valor: s.directDeliveryCount },
       { Indicador: `Críticas (+${s.slaAlertDays} días)`, Valor: s.criticalCount },
       { Indicador: '% Aprobación Auditoría', Valor: `${s.approvalRatePercent}%` },
@@ -254,7 +258,7 @@ export function ClinicalAuditReport({ initialData, onFilter }: Props) {
             {s.inAuditCount} <span className="text-sm font-semibold text-purple-600">/ {s.openRequests}</span>
           </p>
           <p className="text-[11px] text-purple-700">
-            {s.unassignedOpenCount} sin asignar · Prom. auditoría: {s.avgAuditHours !== null ? `${s.avgAuditHours} h` : '—'}
+            {s.unassignedOpenCount} sin asignar · {s.returnedToAuditCount} devueltas · {s.partialDeliveryOpenCount} parciales abiertas
           </p>
         </div>
 
@@ -265,7 +269,7 @@ export function ClinicalAuditReport({ initialData, onFilter }: Props) {
           </div>
           <p className="text-3xl font-black text-emerald-900 tabular-nums">{s.approvalRatePercent}%</p>
           <p className="text-[11px] text-emerald-700">
-            {s.approvedTotalCount} totales · {s.approvedPartialCount} parciales · {s.deniedCount} negadas
+            {s.approvedTotalCount} totales · {s.approvedPartialCount} parciales · {s.deniedCount} negadas · {s.totalAuditReturns} devol.
           </p>
         </div>
 
@@ -349,7 +353,12 @@ export function ClinicalAuditReport({ initialData, onFilter }: Props) {
                       {a.auditorName}
                       {a.inProgress > 0 && (
                         <span className="ml-1.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-purple-100 text-purple-700">
-                          {a.inProgress} en curso
+                          {a.inProgress} pend.
+                        </span>
+                      )}
+                      {a.returnedCount > 0 && (
+                        <span className="ml-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-orange-100 text-orange-800">
+                          {a.returnedCount} dev.
                         </span>
                       )}
                     </TableCell>
@@ -468,10 +477,22 @@ export function ClinicalAuditReport({ initialData, onFilter }: Props) {
                       <p className="text-xs font-semibold text-slate-800">{w.patientName}</p>
                       <p className="text-[11px] text-slate-500">{w.applicantType}</p>
                     </TableCell>
-                    <TableCell>
-                      <span className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full border ${meta.badgeClass}`}>
-                        {meta.shortLabel}
-                      </span>
+                    <TableCell className="space-y-1">
+                      <div className="flex items-center gap-1 flex-wrap">
+                        <span className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full border ${meta.badgeClass}`}>
+                          {meta.shortLabel}
+                        </span>
+                        {w.status === 'partial_delivery' && (
+                          <span className="inline-flex items-center text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-orange-100 text-orange-900 border border-orange-300">
+                            Parcial
+                          </span>
+                        )}
+                      </div>
+                      {w.pendingDocumentsNotes && (
+                        <p className="text-[10px] text-orange-800 max-w-[180px] truncate" title={w.pendingDocumentsNotes}>
+                          Falta: {w.pendingDocumentsNotes}
+                        </p>
+                      )}
                     </TableCell>
                     <TableCell className="text-xs text-slate-600">{w.assignedAuditorName}</TableCell>
                     <TableCell>

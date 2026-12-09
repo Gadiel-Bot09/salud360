@@ -66,11 +66,11 @@ export default async function ClinicalAuditQueuePage({
     )
   }
 
-  const [{ data: reqRows, error: reqErr }, { data: instUsers }] = await Promise.all([
+  const [reqResInitial, { data: instUsers }] = await Promise.all([
     admin
       .from('requests')
       .select(
-        'id, radicado, type, status, created_at, patient_document_number, patient_data_json, audit_status, assigned_auditor_id, audit_authorized_scope, audit_decision_notes, direct_delivery_without_audit, delivered_at'
+        'id, radicado, type, status, created_at, patient_document_number, patient_data_json, audit_status, assigned_auditor_id, audit_authorized_scope, audit_decision_notes, direct_delivery_without_audit, delivered_at, partial_delivered_at, pending_documents_notes, audit_return_reason, audit_return_count'
       )
       .eq('institution_id', targetInstitutionId)
       .order('created_at', { ascending: false })
@@ -83,6 +83,29 @@ export default async function ClinicalAuditQueuePage({
       .order('full_name'),
   ])
 
+  let reqRows: any[] = (reqResInitial.data || []) as any[]
+  let reqErr = reqResInitial.error
+  let phase3bMissing = false
+
+  // Fallback seguro si la clínica tiene Fase 3 pero aún no corre el SQL aditivo de Fase 3B
+  if (
+    reqErr &&
+    (reqErr.message?.toLowerCase().includes('pending_documents_notes') ||
+      reqErr.message?.toLowerCase().includes('audit_return_reason'))
+  ) {
+    phase3bMissing = true
+    const fallbackRes = await admin
+      .from('requests')
+      .select(
+        'id, radicado, type, status, created_at, patient_document_number, patient_data_json, audit_status, assigned_auditor_id, audit_authorized_scope, audit_decision_notes, direct_delivery_without_audit, delivered_at'
+      )
+      .eq('institution_id', targetInstitutionId)
+      .order('created_at', { ascending: false })
+      .limit(1000)
+    reqRows = (fallbackRes.data || []) as any[]
+    reqErr = fallbackRes.error
+  }
+
   const allInstUsers = (instUsers || []) as any[]
   const auditors: AuditorCandidate[] = filterEligibleAuditors(allInstUsers)
 
@@ -94,7 +117,7 @@ export default async function ClinicalAuditQueuePage({
     reqErr && reqErr.message?.toLowerCase().includes('audit_status')
   )
 
-  const rows: AuditQueueRow[] = ((reqRows || []) as any[]).map(r => {
+  const rows: AuditQueueRow[] = reqRows.map(r => {
     const pJson = (r.patient_data_json || {}) as Record<string, any>
     return {
       id: r.id,
@@ -111,6 +134,10 @@ export default async function ClinicalAuditQueuePage({
       auditAuthorizedScope: r.audit_authorized_scope || null,
       directDeliveryWithoutAudit: Boolean(r.direct_delivery_without_audit),
       deliveredAt: r.delivered_at || null,
+      partialDeliveredAt: r.partial_delivered_at || null,
+      pendingDocumentsNotes: r.pending_documents_notes || null,
+      auditReturnReason: r.audit_return_reason || null,
+      auditReturnCount: Number(r.audit_return_count || 0),
     }
   })
 
@@ -169,13 +196,24 @@ export default async function ClinicalAuditQueuePage({
           </p>
         </div>
       ) : (
-        <AuditQueueTable
-          rows={rows}
-          auditors={auditors}
-          currentUserId={user.id}
-          canAssign={canAssign}
-          slaAlertDays={moduleCtx.moduleSettings.sla_alert_days}
-        />
+        <>
+          {phase3bMissing && (
+            <div className="rounded-xl border border-orange-200 bg-orange-50 px-4 py-3 text-xs text-orange-950">
+              <strong>Actualización SQL pendiente (Fase 3B):</strong> ejecuta{' '}
+              <code className="bg-white px-1.5 py-0.5 rounded border border-orange-200 font-mono">
+                supabase/migrations/20261209_partial_delivery_and_audit_return.sql
+              </code>{' '}
+              en la BD de esta clínica para habilitar <strong>Entrega Parcial</strong> y <strong>Devolución a Auditoría</strong>.
+            </div>
+          )}
+          <AuditQueueTable
+            rows={rows}
+            auditors={auditors}
+            currentUserId={user.id}
+            canAssign={canAssign}
+            slaAlertDays={moduleCtx.moduleSettings.sla_alert_days}
+          />
+        </>
       )}
     </div>
   )

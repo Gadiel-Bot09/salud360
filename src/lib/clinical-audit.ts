@@ -8,6 +8,7 @@ export type AuditStatus =
   | 'not_required'
   | 'pending_assignment'
   | 'in_audit'
+  | 'returned_to_audit'
   | 'approved_total'
   | 'approved_partial'
   | 'denied'
@@ -69,6 +70,14 @@ export const AUDIT_STATUS_META: Record<AuditStatus, AuditStatusMeta> = {
     badgeClass: 'bg-purple-100 text-purple-800 border-purple-200',
     dotClass: 'bg-purple-500',
     description: 'Asignada a un Auditor para validar soportes y dictaminar aprobación total, parcial o negativa.',
+  },
+  returned_to_audit: {
+    id: 'returned_to_audit',
+    label: 'Devuelta a Auditoría',
+    shortLabel: 'Devuelta',
+    badgeClass: 'bg-orange-100 text-orange-900 border-orange-300',
+    dotClass: 'bg-orange-500',
+    description: 'Gestión Documental devolvió el expediente a Auditoría por anomalía, objeción de negativa o aprobación de documentos faltantes.',
   },
   approved_total: {
     id: 'approved_total',
@@ -156,11 +165,46 @@ export interface DeliveryValidationResult {
 }
 
 /**
+ * Determina si una solicitud sigue ABIERTA para seguimiento de Auditoría HC y reloj SLA.
+ * Nota: 'partial_delivery' (Entrega Parcial) SIEMPRE se considera ABIERTA hasta que se entregue
+ * la totalidad de la documentación ('responded' / 'closed').
+ */
+export function isRequestOpenForAudit(params: {
+  status: string
+  deliveredAt?: string | null
+}): boolean {
+  if (params.status === 'responded' || params.status === 'closed') return false
+  if (params.deliveredAt) return false
+  return true
+}
+
+/**
+ * Determina si una solicitud sigue apareciendo PENDIENTE en la cola del Auditor:
+ * - En revisión inicial ('in_audit')
+ * - Devuelta por Gestión Documental ('returned_to_audit')
+ * - Aprobada Parcial ('approved_partial') mientras el expediente siga abierto (ej. falta aprobar Epicrisis)
+ */
+export function isPendingForAuditor(params: {
+  status: string
+  auditStatus: AuditStatus
+  deliveredAt?: string | null
+}): boolean {
+  if (!isRequestOpenForAudit({ status: params.status, deliveredAt: params.deliveredAt })) {
+    return false
+  }
+  return (
+    params.auditStatus === 'in_audit' ||
+    params.auditStatus === 'returned_to_audit' ||
+    params.auditStatus === 'approved_partial'
+  )
+}
+
+/**
  * Valida la regla dual de Gestión Documental cuando `clinical_history_audit` está activo:
- * - Si el Auditor aprobó (total o parcial): entrega autorizada.
+ * - Si el Auditor aprobó (total o parcial): entrega autorizada (total o parcial).
  * - Si el Auditor negó: permite responder/notificar negativa SIN adjuntar documentos clínicos.
- * - Si aún no tiene aprobación de Auditor: exige marcar explícitamente envío directo
- *   con motivo de protocolo (mínimo 8 caracteres) cuando se adjuntan archivos o se responde.
+ * - Si está devuelta a Auditoría o sin aprobación: bloquea hasta nuevo dictamen (salvo envío directo documentado).
+ * - Si el estado es `partial_delivery`: exige especificar qué documento(s) quedan pendientes para seguimiento.
  */
 export function validateDocumentalDelivery(params: {
   auditModuleEnabled: boolean
@@ -169,6 +213,7 @@ export function validateDocumentalDelivery(params: {
   hasAttachments: boolean
   directWithoutAudit: boolean
   directReason?: string | null
+  pendingDocumentsNotes?: string | null
 }): DeliveryValidationResult {
   const {
     auditModuleEnabled,
@@ -177,6 +222,7 @@ export function validateDocumentalDelivery(params: {
     hasAttachments,
     directWithoutAudit,
     directReason,
+    pendingDocumentsNotes,
   } = params
 
   // Si el módulo de auditoría no está activo (ej. ODIECO), flujo clásico sin restricciones
@@ -184,10 +230,21 @@ export function validateDocumentalDelivery(params: {
     return { allowed: true, mode: 'audit_approved' }
   }
 
+  const isPartialDelivery = newStatus === 'partial_delivery'
+
   // Cambios de estado internos (received / processing / escalated) sin adjuntos se permiten libremente
-  const isDeliveryStatus = newStatus === 'responded' || newStatus === 'closed'
+  const isDeliveryStatus = newStatus === 'responded' || newStatus === 'closed' || isPartialDelivery
   if (!isDeliveryStatus && !hasAttachments) {
     return { allowed: true, mode: 'audit_approved' }
+  }
+
+  // Para Entrega Parcial exigir nota de faltantes (mínimo 4 caracteres) para asegurar seguimiento
+  if (isPartialDelivery && (pendingDocumentsNotes || '').trim().length < 4) {
+    return {
+      allowed: false,
+      mode: 'blocked',
+      error: 'Para registrar una Entrega Parcial debes indicar qué documento(s) quedan pendientes (ej. "Epicrisis pendiente de cierre médico").',
+    }
   }
 
   if (auditStatus === 'approved_total' || auditStatus === 'approved_partial') {
@@ -195,17 +252,32 @@ export function validateDocumentalDelivery(params: {
   }
 
   if (auditStatus === 'denied') {
+    if (isPartialDelivery) {
+      return {
+        allowed: false,
+        mode: 'blocked',
+        error: 'Una solicitud NEGADA por Auditoría no puede marcarse como Entrega Parcial. Devuélvela a Auditoría para re-revisión o notifica la negativa como Respondida.',
+      }
+    }
     if (hasAttachments) {
       return {
         allowed: false,
         mode: 'blocked',
-        error: 'Esta solicitud fue NEGADA por Auditoría. No se pueden adjuntar documentos clínicos; envía solo la respuesta de negativa o reasígnala a Auditoría.',
+        error: 'Esta solicitud fue NEGADA por Auditoría. No se pueden adjuntar documentos clínicos; envía solo la respuesta de negativa o devuélvela a Auditoría.',
       }
     }
     return { allowed: true, mode: 'denial_notification' }
   }
 
-  // Estados sin aprobación previa: not_required, pending_assignment, in_audit
+  if (auditStatus === 'returned_to_audit' && !directWithoutAudit) {
+    return {
+      allowed: false,
+      mode: 'blocked',
+      error: 'Este expediente fue devuelto a Auditoría y está pendiente de un nuevo dictamen. Espera la respuesta del Auditor o activa envío directo según protocolo.',
+    }
+  }
+
+  // Estados sin aprobación previa: not_required, pending_assignment, in_audit, returned_to_audit
   if (!directWithoutAudit) {
     return {
       allowed: false,

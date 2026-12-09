@@ -69,11 +69,12 @@ const EXCLUDED_DYNAMIC_KEYS = new Set([
 ])
 
 const STATUS_MAP: Record<string, { label: string; color: string; dotColor: string; icon: any }> = {
-  received:   { label: 'Recibida',   color: 'bg-blue-100 text-blue-800 border-blue-200',       dotColor: 'bg-blue-500',    icon: Clock },
-  processing: { label: 'En Trámite', color: 'bg-amber-100 text-amber-800 border-amber-200',     dotColor: 'bg-amber-500',   icon: AlertTriangle },
-  responded:  { label: 'Respondida', color: 'bg-teal-100 text-teal-800 border-teal-200',        dotColor: 'bg-teal-500',    icon: Send },
-  closed:     { label: 'Cerrada',    color: 'bg-emerald-100 text-emerald-800 border-emerald-200', dotColor: 'bg-emerald-500', icon: CheckCircle2 },
-  escalated:  { label: 'Escalada',   color: 'bg-red-100 text-red-800 border-red-200',           dotColor: 'bg-red-500',     icon: AlertTriangle },
+  received:         { label: 'Recibida',        color: 'bg-blue-100 text-blue-800 border-blue-200',          dotColor: 'bg-blue-500',    icon: Clock },
+  processing:       { label: 'En Trámite',      color: 'bg-amber-100 text-amber-800 border-amber-200',       dotColor: 'bg-amber-500',   icon: AlertTriangle },
+  partial_delivery: { label: 'Entrega Parcial', color: 'bg-orange-100 text-orange-800 border-orange-300',    dotColor: 'bg-orange-500',  icon: Clock },
+  responded:        { label: 'Respondida',      color: 'bg-teal-100 text-teal-800 border-teal-200',          dotColor: 'bg-teal-500',    icon: Send },
+  closed:           { label: 'Cerrada',         color: 'bg-emerald-100 text-emerald-800 border-emerald-200', dotColor: 'bg-emerald-500', icon: CheckCircle2 },
+  escalated:        { label: 'Escalada',        color: 'bg-red-100 text-red-800 border-red-200',             dotColor: 'bg-red-500',     icon: AlertTriangle },
 }
 
 function FieldValue({ label, value }: { label: string; value: string }) {
@@ -243,7 +244,7 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
   })
 
   // SLA / waiting days calculation for open requests
-  const isPendingStatus = ['received', 'processing', 'escalated'].includes(request.status)
+  const isPendingStatus = ['received', 'processing', 'partial_delivery', 'escalated'].includes(request.status)
   const daysOpen = Math.max(0, differenceInDays(startOfDay(new Date()), startOfDay(new Date(request.created_at))))
 
   const statusInfo = STATUS_MAP[request.status] || {
@@ -272,6 +273,7 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
     const preUploadedRaw      = (formData.get('pre_uploaded_attachments') as string) || ''
     const directWithoutAudit  = formData.get('direct_without_audit') === 'true'
     const directDeliveryReason = ((formData.get('direct_delivery_reason') as string) || '').trim()
+    const pendingDocumentsNotes = ((formData.get('pending_documents_notes') as string) || '').trim()
     const apptDate            = formData.get('appt_date') as string
     const apptTime            = formData.get('appt_time') as string
     const apptDoctor          = formData.get('appt_doctor') as string
@@ -298,6 +300,7 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
       hasAttachments: totalUploadedCount > 0,
       directWithoutAudit,
       directReason: directDeliveryReason,
+      pendingDocumentsNotes,
     })
 
     if (!deliveryValidation.allowed) {
@@ -441,22 +444,42 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
       updated_at: nowIso,
     }
 
-    // Solo escribir columnas aditivas de Fase 3 en instituciones con el módulo activo (0 riesgo para ODIECO)
+    // Solo escribir columnas aditivas de Fase 3/3B en instituciones con el módulo activo (0 riesgo para ODIECO)
     if (instModules.clinical_history_audit || instModules.hybrid_delivery) {
       if (deliveryValidation.mode === 'direct_without_audit') {
         requestUpdatePayload.direct_delivery_without_audit = true
         requestUpdatePayload.direct_delivery_reason = directDeliveryReason
       }
+      if (newStatus === 'partial_delivery') {
+        requestUpdatePayload.partial_delivered_at = nowIso
+        requestUpdatePayload.pending_documents_notes = pendingDocumentsNotes || null
+      }
       if (['responded', 'closed'].includes(newStatus)) {
         requestUpdatePayload.delivered_at = nowIso
+        if (requestRaw.status === 'partial_delivery' || (requestRaw as any).pending_documents_notes) {
+          requestUpdatePayload.pending_documents_notes = null
+        }
       }
     }
 
-    await sbAdm.from('requests').update(requestUpdatePayload).eq('id', request.id)
+    const { error: reqUpdateErr } = await sbAdm.from('requests').update(requestUpdatePayload).eq('id', request.id)
+    if (reqUpdateErr) {
+      console.error('updateStatus error:', reqUpdateErr)
+      if (newStatus === 'partial_delivery') {
+        return {
+          success: false,
+          error: 'No se pudo guardar Entrega Parcial. Verifica que la migración SQL 20261209_partial_delivery_and_audit_return.sql esté aplicada en la base de datos.',
+        }
+      }
+      return { success: false, error: 'No se pudo actualizar el estado de la solicitud.' }
+    }
 
     const actionSuffixParts: string[] = []
     if (apptDate) {
       actionSuffixParts.push(`Cita: ${apptDate} ${apptTime}${apptBranchName ? ` · Sede: ${apptBranchName}` : ''}`)
+    }
+    if (newStatus === 'partial_delivery' && pendingDocumentsNotes) {
+      actionSuffixParts.push(`Pendiente: ${pendingDocumentsNotes}`)
     }
     if (deliveryValidation.mode === 'direct_without_audit') {
       actionSuffixParts.push('Envío directo Gestión Documental (sin auditoría)')
@@ -467,6 +490,9 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
 
     const historyComment = [
       comment || '',
+      newStatus === 'partial_delivery' && pendingDocumentsNotes
+        ? `[Entrega Parcial] Documentos pendientes por entregar: ${pendingDocumentsNotes}`
+        : '',
       deliveryValidation.mode === 'direct_without_audit' && directDeliveryReason
         ? `[Envío directo sin auditoría] Motivo: ${directDeliveryReason}`
         : '',
@@ -480,7 +506,7 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
       from_status: request.status, to_status: newStatus,
       user_id: user?.id, comment: historyComment
     })
-    if (['responded', 'closed', 'escalated'].includes(newStatus)) {
+    if (['partial_delivery', 'responded', 'closed', 'escalated'].includes(newStatus)) {
       await sendStatusUpdateEmail(
         request.patient_email,
         request.radicado,
@@ -488,7 +514,8 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
         comment,
         resendAttachments,
         institutionResult.data,
-        secureDeliveryInfo
+        secureDeliveryInfo,
+        newStatus === 'partial_delivery' ? pendingDocumentsNotes : null
       )
 
       const evoInstance  = institutionResult.data?.evolution_instance_name
@@ -502,7 +529,8 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
         if (isReallyConnected) {
           const patientName = request.patient_data_json?.fullName || 'Paciente'
           const instName    = institutionResult.data?.name || 'Salud360'
-          const statusLabel = newStatus === 'responded' ? 'respondida'
+          const statusLabel = newStatus === 'partial_delivery' ? 'entregada parcialmente'
+            : newStatus === 'responded' ? 'respondida'
             : newStatus === 'closed' ? 'cerrada'
             : newStatus === 'escalated' ? 'escalada' : newStatus
 
@@ -524,7 +552,9 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
       }
     }
     revalidatePath(`/admin/requests/${request.id}`)
+    revalidatePath('/admin/requests')
     revalidatePath('/admin/audit')
+    revalidatePath('/admin/reports')
     return { success: true }
   }
 
@@ -823,6 +853,7 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
             {instModules.clinical_history_audit && (
               <ClinicalAuditPanel
                 requestId={request.id}
+                requestStatus={request.status}
                 auditStatus={currentAuditStatus}
                 assignedAuditorId={(requestRaw as any).assigned_auditor_id || null}
                 assignedAuditorName={
@@ -837,6 +868,17 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
                 directDeliveryWithoutAudit={Boolean((requestRaw as any).direct_delivery_without_audit)}
                 directDeliveryReason={(requestRaw as any).direct_delivery_reason || null}
                 deliveredAt={(requestRaw as any).delivered_at || null}
+                partialDeliveredAt={(requestRaw as any).partial_delivered_at || null}
+                pendingDocumentsNotes={(requestRaw as any).pending_documents_notes || null}
+                auditReturnReason={(requestRaw as any).audit_return_reason || null}
+                auditReturnedAt={(requestRaw as any).audit_returned_at || null}
+                auditReturnedByName={
+                  (requestRaw as any).audit_returned_by
+                    ? (userMap[(requestRaw as any).audit_returned_by] || 'Gestión Documental')
+                    : null
+                }
+                auditPreviousStatus={(requestRaw as any).audit_previous_status || null}
+                auditReturnCount={Number((requestRaw as any).audit_return_count || 0)}
                 auditors={auditorCandidates}
                 canAssign={canAssignAudit}
                 canDecide={canDecideAudit}
@@ -884,6 +926,8 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
                   enableClinicalAudit={instModules.clinical_history_audit}
                   auditStatus={currentAuditStatus}
                   auditAuthorizedScope={(requestRaw as any).audit_authorized_scope || null}
+                  auditDecisionNotes={(requestRaw as any).audit_decision_notes || null}
+                  existingPendingDocumentsNotes={(requestRaw as any).pending_documents_notes || null}
                   enableHybridDelivery={instModules.hybrid_delivery}
                   hybridThresholdMB={instModuleSettings.hybrid_threshold_mb}
                   deliveryLinkExpiryDays={instModuleSettings.delivery_link_expiry_days}

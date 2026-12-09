@@ -41,7 +41,7 @@ export async function fetchClinicalAuditReport(
   let reqQuery = sb
     .from('requests')
     .select(
-      'id, radicado, type, status, created_at, updated_at, patient_document_number, patient_data_json, audit_status, assigned_auditor_id, audit_assigned_at, audit_decided_at, direct_delivery_without_audit, delivered_at'
+      'id, radicado, type, status, created_at, updated_at, patient_document_number, patient_data_json, audit_status, assigned_auditor_id, audit_assigned_at, audit_decided_at, direct_delivery_without_audit, delivered_at, partial_delivered_at, pending_documents_notes, audit_return_count'
     )
     .order('created_at', { ascending: false })
 
@@ -63,7 +63,28 @@ export async function fetchClinicalAuditReport(
 
   const usersQuery = sb.from('users').select('id, full_name, email')
 
-  const [reqRes, linksRes, usersRes] = await Promise.all([reqQuery, linksQuery, usersQuery])
+  const [reqResInitial, linksRes, usersRes] = await Promise.all([reqQuery, linksQuery, usersQuery])
+  let reqRes = reqResInitial
+
+  // Fallback retrocompatible si aún no se aplica el SQL de Fase 3B
+  if (
+    reqRes.error &&
+    (reqRes.error.message?.toLowerCase().includes('pending_documents_notes') ||
+      reqRes.error.message?.toLowerCase().includes('audit_return_count'))
+  ) {
+    let fallbackQuery = sb
+      .from('requests')
+      .select(
+        'id, radicado, type, status, created_at, updated_at, patient_document_number, patient_data_json, audit_status, assigned_auditor_id, audit_assigned_at, audit_decided_at, direct_delivery_without_audit, delivered_at'
+      )
+      .order('created_at', { ascending: false })
+    if (!ctx.isGlobalSuperAdmin && ctx.institutionId) {
+      fallbackQuery = fallbackQuery.eq('institution_id', ctx.institutionId)
+    }
+    if (from) fallbackQuery = fallbackQuery.gte('created_at', `${from}T00:00:00`)
+    if (to) fallbackQuery = fallbackQuery.lte('created_at', `${to}T23:59:59`)
+    reqRes = (await fallbackQuery) as any
+  }
 
   if (reqRes.error) {
     if (reqRes.error.message?.toLowerCase().includes('audit_status')) {
