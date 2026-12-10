@@ -27,7 +27,22 @@ describe('Institution Feature Flags (src/lib/modules.ts)', () => {
     expect(resolved.conditional_forms).toBe(true)
     expect(resolved.clinical_history_audit).toBe(true)
     expect(resolved.hybrid_delivery).toBe(true)
+    expect(resolved.internal_chat).toBe(true)
     expect(detectModulePreset(resolved)).toBe('clinical_history_enterprise')
+  })
+
+  it('mantiene internal_chat apagado por defecto en ODIECO y lo hereda activo en clínicas HC existentes', () => {
+    expect(resolveInstitutionModules(null).internal_chat).toBe(false)
+    expect(
+      resolveInstitutionModules({
+        modules: { appointments: false, clinical_history_audit: true },
+      }).internal_chat
+    ).toBe(true)
+    expect(
+      resolveInstitutionModules({
+        modules: { clinical_history_audit: true, internal_chat: false },
+      }).internal_chat
+    ).toBe(false)
   })
 
   it('desactiva circular1552 automáticamente si appointments está desactivado', () => {

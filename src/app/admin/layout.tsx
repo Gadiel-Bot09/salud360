@@ -45,6 +45,7 @@ export default async function AdminLayout({ children }: { children: ReactNode })
             clinical_history_audit: true,
             hybrid_delivery: true,
             presencial_channel: true,
+            internal_chat: true,
         }
         : resolveInstitutionModules(inst?.settings_json)
 
@@ -65,9 +66,40 @@ export default async function AdminLayout({ children }: { children: ReactNode })
                 .from('requests')
                 .select('id', { count: 'exact', head: true })
                 .eq('institution_id', institutionId)
-                .eq('audit_status', 'in_audit')
+                .in('audit_status', ['in_audit', 'returned_to_audit'])
             pendingAuditCount = count || 0
         } catch { /* columna aún no migrada en BD legacy */ }
+    }
+
+    // Conteo ligero de mensajes no leídos en Chat Interno (0 consultas para ODIECO)
+    let unreadChatCount = 0
+    if (modules.internal_chat) {
+        try {
+            const { data: memberships } = await supabase
+                .from('chat_participants')
+                .select('channel_id, last_read_at')
+                .eq('user_id', user.id)
+
+            if (memberships && memberships.length > 0) {
+                const cIds = memberships.map((m: any) => m.channel_id)
+                const readMap = new Map(memberships.map((m: any) => [m.channel_id, new Date(m.last_read_at).getTime()]))
+                const { data: recent } = await supabase
+                    .from('chat_messages')
+                    .select('channel_id, sender_id, created_at')
+                    .in('channel_id', cIds)
+                    .is('deleted_at', null)
+                    .neq('sender_id', user.id)
+                    .order('created_at', { ascending: false })
+                    .limit(100)
+
+                for (const m of (recent || []) as any[]) {
+                    const lastRead = readMap.get(m.channel_id) || 0
+                    if (new Date(m.created_at).getTime() > lastRead) {
+                        unreadChatCount++
+                    }
+                }
+            }
+        } catch { /* tabla chat_* aún no migrada */ }
     }
 
     const evolutionInstanceName: string | null = inst?.evolution_instance_name || null
@@ -80,6 +112,7 @@ export default async function AdminLayout({ children }: { children: ReactNode })
                 permissions={{
                     requestsView:       hasPerm('requests.view'),
                     clinicalAuditView:  canViewAudit,
+                    internalChatView:   modules.internal_chat,
                     appointmentsView:   hasPerm('appointments.view') && modules.appointments,
                     reportsView:        hasPerm('reports.view'),
                     whatsappLogsView:   hasPerm('whatsapp_logs.view') && modules.whatsapp,
@@ -93,11 +126,13 @@ export default async function AdminLayout({ children }: { children: ReactNode })
                 }}
                 pendingAppointmentsCount={pendingAppointmentsCount}
                 pendingAuditCount={pendingAuditCount}
+                unreadChatCount={unreadChatCount}
                 seasonalTheme={seasonal.activeTheme}
                 institutionName={institutionName}
                 isSuperAdmin={isSuperAdmin}
                 whatsappDisconnected={Boolean(modules.whatsapp && institutionId && !evolutionConnected)}
                 user={{
+                    id: user.id,
                     email: user.email || 'usuario@salud360.com',
                     name: profile?.full_name || (user.user_metadata as any)?.full_name || null,
                     roleName,

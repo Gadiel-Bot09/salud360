@@ -19,6 +19,7 @@ export type ModuleKey =
   | 'clinical_history_audit'
   | 'hybrid_delivery'
   | 'presencial_channel'
+  | 'internal_chat'
 
 export interface InstitutionModules {
   /** Agenda de citas médicas, doctores, especialidades y confirmación de citas */
@@ -37,6 +38,8 @@ export interface InstitutionModules {
   hybrid_delivery: boolean
   /** Botón y canal de radicación Presencial */
   presencial_channel: boolean
+  /** Chat interno privado en tiempo real (mensajes directos y grupos del equipo) */
+  internal_chat: boolean
 }
 
 export interface InstitutionModuleSettings {
@@ -84,6 +87,7 @@ export const DEFAULT_INSTITUTION_MODULES: InstitutionModules = {
   clinical_history_audit: false,
   hybrid_delivery: false,
   presencial_channel: true,
+  internal_chat: false,
 }
 
 export const DEFAULT_MODULE_SETTINGS: InstitutionModuleSettings = {
@@ -157,6 +161,14 @@ export const MODULE_CATALOG: ModuleMeta[] = [
     category: 'channels_reports',
     badgeClass: 'bg-blue-50 text-blue-700 border-blue-200',
   },
+  {
+    key: 'internal_chat',
+    label: 'Chat Interno del Equipo (Tiempo Real)',
+    shortLabel: 'Chat Interno',
+    description: 'Mensajería privada 1 a 1 y grupos internos con emojis y privacidad estricta entre usuarios de la institución.',
+    category: 'channels_reports',
+    badgeClass: 'bg-cyan-50 text-cyan-700 border-cyan-200',
+  },
 ]
 
 export const MODULE_PRESETS: Record<ModulePresetId, ModulePreset> = {
@@ -184,6 +196,7 @@ export const MODULE_PRESETS: Record<ModulePresetId, ModulePreset> = {
       clinical_history_audit: true,
       hybrid_delivery: true,
       presencial_channel: true,
+      internal_chat: true,
     },
     settings: {
       sla_alert_days: 5,
@@ -195,7 +208,7 @@ export const MODULE_PRESETS: Record<ModulePresetId, ModulePreset> = {
     id: 'full_suite',
     name: 'Suite Completa Enterprise',
     tagline: 'Todos los módulos activos',
-    description: 'Activa simultáneamente Citas, WhatsApp, Circular 1552, Auditoría de Historia Clínica, Formularios Condicionales y Entrega Híbrida.',
+    description: 'Activa simultáneamente Citas, WhatsApp, Circular 1552, Auditoría de Historia Clínica, Formularios Condicionales, Entrega Híbrida y Chat Interno.',
     badgeClass: 'bg-indigo-50 text-indigo-800 border-indigo-200',
     modules: {
       appointments: true,
@@ -206,6 +219,7 @@ export const MODULE_PRESETS: Record<ModulePresetId, ModulePreset> = {
       clinical_history_audit: true,
       hybrid_delivery: true,
       presencial_channel: true,
+      internal_chat: true,
     },
     settings: {
       sla_alert_days: 5,
@@ -224,6 +238,9 @@ export function resolveInstitutionModules(
 ): InstitutionModules {
   const raw = (settingsJson && typeof settingsJson === 'object' ? settingsJson.modules : null) || {}
   const appointments = typeof raw.appointments === 'boolean' ? raw.appointments : DEFAULT_INSTITUTION_MODULES.appointments
+  const clinicalHistoryAudit = typeof raw.clinical_history_audit === 'boolean'
+    ? raw.clinical_history_audit
+    : DEFAULT_INSTITUTION_MODULES.clinical_history_audit
 
   return {
     appointments,
@@ -232,9 +249,11 @@ export function resolveInstitutionModules(
     circular1552: appointments && (typeof raw.circular1552 === 'boolean' ? raw.circular1552 : DEFAULT_INSTITUTION_MODULES.circular1552),
     legal_templates: typeof raw.legal_templates === 'boolean' ? raw.legal_templates : DEFAULT_INSTITUTION_MODULES.legal_templates,
     conditional_forms: typeof raw.conditional_forms === 'boolean' ? raw.conditional_forms : DEFAULT_INSTITUTION_MODULES.conditional_forms,
-    clinical_history_audit: typeof raw.clinical_history_audit === 'boolean' ? raw.clinical_history_audit : DEFAULT_INSTITUTION_MODULES.clinical_history_audit,
+    clinical_history_audit: clinicalHistoryAudit,
     hybrid_delivery: typeof raw.hybrid_delivery === 'boolean' ? raw.hybrid_delivery : DEFAULT_INSTITUTION_MODULES.hybrid_delivery,
     presencial_channel: typeof raw.presencial_channel === 'boolean' ? raw.presencial_channel : DEFAULT_INSTITUTION_MODULES.presencial_channel,
+    // Retrocompatible: apagado por defecto en ODIECO (sin auditoría HC), activo por defecto si ya es clínica HC
+    internal_chat: typeof raw.internal_chat === 'boolean' ? raw.internal_chat : clinicalHistoryAudit,
   }
 }
 

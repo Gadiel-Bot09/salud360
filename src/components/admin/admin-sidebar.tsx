@@ -10,6 +10,7 @@ import {
   CalendarDays,
   BarChart2,
   MessageSquare,
+  MessageCircle,
   Smartphone,
   FileEdit,
   FileText,
@@ -23,11 +24,13 @@ import {
 } from 'lucide-react'
 import { UserMenu } from '@/components/admin/user-menu'
 import { SidebarChristmasDecor, SantaHatIcon } from '@/components/admin/sidebar-christmas-decor'
+import { createClient } from '@/lib/supabase/client'
 import type { ActiveSeasonalTheme } from '@/lib/seasonal-theme'
 
 export interface SidebarPermissions {
   requestsView: boolean
   clinicalAuditView?: boolean
+  internalChatView?: boolean
   appointmentsView: boolean
   reportsView: boolean
   whatsappLogsView: boolean
@@ -44,11 +47,13 @@ interface AdminSidebarProps {
   permissions: SidebarPermissions
   pendingAppointmentsCount: number
   pendingAuditCount?: number
+  unreadChatCount?: number
   seasonalTheme: ActiveSeasonalTheme
   institutionName?: string | null
   isSuperAdmin: boolean
   whatsappDisconnected?: boolean
   user: {
+    id?: string
     email: string
     name: string | null
     roleName: string
@@ -74,6 +79,7 @@ export function AdminSidebar({
   permissions,
   pendingAppointmentsCount,
   pendingAuditCount = 0,
+  unreadChatCount = 0,
   seasonalTheme,
   institutionName,
   isSuperAdmin,
@@ -82,6 +88,40 @@ export function AdminSidebar({
 }: AdminSidebarProps) {
   const pathname = usePathname()
   const [collapsed, setCollapsed] = useState(false)
+  const [liveUnreadChat, setLiveUnreadChat] = useState(unreadChatCount)
+
+  useEffect(() => {
+    setLiveUnreadChat(unreadChatCount)
+  }, [unreadChatCount])
+
+  useEffect(() => {
+    if (pathname?.startsWith('/admin/chat')) {
+      setLiveUnreadChat(0)
+    }
+  }, [pathname])
+
+  // Badge en tiempo real cuando llega un mensaje en otro canal mientras navegas por el panel
+  useEffect(() => {
+    if (!permissions.internalChatView || !user.id) return
+    const supabase = createClient()
+    const ch = supabase
+      .channel(`sidebar-chat-unread-${user.id}`)
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'chat_messages' },
+        payload => {
+          const row = payload.new as any
+          if (!row?.sender_id || row.sender_id === user.id) return
+          if (typeof window !== 'undefined' && window.location.pathname.startsWith('/admin/chat')) return
+          setLiveUnreadChat(prev => prev + 1)
+        }
+      )
+      .subscribe()
+
+    return () => {
+      supabase.removeChannel(ch)
+    }
+  }, [permissions.internalChatView, user.id])
 
   // Restore saved collapse preference on mount
   useEffect(() => {
@@ -147,6 +187,14 @@ export function AdminSidebar({
     {
       title: 'Comunicación',
       items: [
+        {
+          href: '/admin/chat',
+          label: 'Chat Interno',
+          icon: MessageCircle,
+          iconColor: 'text-cyan-400',
+          badge: liveUnreadChat > 0 ? liveUnreadChat : undefined,
+          visible: Boolean(permissions.internalChatView),
+        },
         {
           href: '/admin/whatsapp-logs',
           label: 'Logs WhatsApp',

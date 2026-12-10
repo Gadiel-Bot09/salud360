@@ -69,6 +69,7 @@ export async function getCurrentInstitutionModuleContext(): Promise<CurrentInsti
         clinical_history_audit: true,
         hybrid_delivery: true,
         presencial_channel: true,
+        internal_chat: true,
       },
       moduleSettings: { ...DEFAULT_MODULE_SETTINGS },
     }
