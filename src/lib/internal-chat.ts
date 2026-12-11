@@ -169,14 +169,15 @@ export function getChannelDisplayTitle(
 }
 
 /**
- * Detecta menciones de radicados (ej. RAD-2026-TRA-123456) dentro de un mensaje
+ * Detecta menciones de radicados (tanto los nuevos cortos institucionales como ODI-26-0001 /
+ * TYF-26-0042 / ODI-0001, como los históricos RAD-2026-SYS-...) dentro de un mensaje
  * para renderizarlos como enlaces rápidos hacia la bandeja de solicitudes.
  */
 export function splitMessageRadicadoTokens(
   content: string
 ): Array<{ type: 'text' | 'radicado'; value: string }> {
   if (!content) return []
-  const regex = /(RAD-[A-Z0-9-]{4,32})/gi
+  const regex = /(\bRAD-[A-Z0-9-]{4,32}\b|\b[A-Z]{2,10}-\d{2}-\d{3,8}\b|\b[A-Z]{2,10}-\d{4,8}\b)/gi
   const parts: Array<{ type: 'text' | 'radicado'; value: string }> = []
   let lastIdx = 0
   let match: RegExpExecArray | null

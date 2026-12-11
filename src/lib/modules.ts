@@ -10,6 +10,8 @@
  * garantizando 0 impacto en clientes en producción.
  */
 
+import { sanitizeRadicadoPrefix } from '@/lib/radicado'
+
 export type ModuleKey =
   | 'appointments'
   | 'whatsapp'
@@ -49,6 +51,12 @@ export interface InstitutionModuleSettings {
   hybrid_threshold_mb: number
   /** Días de vigencia de los enlaces seguros de descarga temporal (MinIO) */
   delivery_link_expiry_days: number
+  /** Prefijo institucional corto para radicados (ej. ODI, TYF). Vacío = formato estándar RAD */
+  radicado_prefix: string
+  /** Incluir año corto (26, 27...) y reiniciar el consecutivo automáticamente cada año */
+  radicado_include_year: boolean
+  /** Cantidad mínima de dígitos del consecutivo (ej. 4 -> 0001) */
+  radicado_pad_length: number
 }
 
 export type ModulePresetId =
@@ -94,6 +102,9 @@ export const DEFAULT_MODULE_SETTINGS: InstitutionModuleSettings = {
   sla_alert_days: 5,
   hybrid_threshold_mb: 8,
   delivery_link_expiry_days: 15,
+  radicado_prefix: '',
+  radicado_include_year: true,
+  radicado_pad_length: 4,
 }
 
 export const MODULE_CATALOG: ModuleMeta[] = [
@@ -199,9 +210,7 @@ export const MODULE_PRESETS: Record<ModulePresetId, ModulePreset> = {
       internal_chat: true,
     },
     settings: {
-      sla_alert_days: 5,
-      hybrid_threshold_mb: 8,
-      delivery_link_expiry_days: 15,
+      ...DEFAULT_MODULE_SETTINGS,
     },
   },
   full_suite: {
@@ -222,9 +231,7 @@ export const MODULE_PRESETS: Record<ModulePresetId, ModulePreset> = {
       internal_chat: true,
     },
     settings: {
-      sla_alert_days: 5,
-      hybrid_threshold_mb: 8,
-      delivery_link_expiry_days: 15,
+      ...DEFAULT_MODULE_SETTINGS,
     },
   },
 }
@@ -275,6 +282,12 @@ export function resolveModuleSettings(
     sla_alert_days: clamp(raw.sla_alert_days, DEFAULT_MODULE_SETTINGS.sla_alert_days, 1, 60),
     hybrid_threshold_mb: clamp(raw.hybrid_threshold_mb, DEFAULT_MODULE_SETTINGS.hybrid_threshold_mb, 1, 20),
     delivery_link_expiry_days: clamp(raw.delivery_link_expiry_days, DEFAULT_MODULE_SETTINGS.delivery_link_expiry_days, 1, 90),
+    radicado_prefix: sanitizeRadicadoPrefix(typeof raw.radicado_prefix === 'string' ? raw.radicado_prefix : ''),
+    radicado_include_year:
+      typeof raw.radicado_include_year === 'boolean'
+        ? raw.radicado_include_year
+        : DEFAULT_MODULE_SETTINGS.radicado_include_year,
+    radicado_pad_length: clamp(raw.radicado_pad_length, DEFAULT_MODULE_SETTINGS.radicado_pad_length, 3, 8),
   }
 }
 

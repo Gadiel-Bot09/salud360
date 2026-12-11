@@ -15,6 +15,7 @@ import {
   type ModuleKey,
   type ModulePresetId,
 } from '@/lib/modules'
+import { formatCustomRadicado, sanitizeRadicadoPrefix, suggestRadicadoPrefix } from '@/lib/radicado'
 import {
   SlidersHorizontal,
   X,
@@ -95,7 +96,13 @@ export function InstitutionModulesModal({
   const handleApplyPreset = (presetId: ModulePresetId) => {
     const preset = MODULE_PRESETS[presetId]
     setModules({ ...preset.modules })
-    setSettings({ ...preset.settings })
+    // Preservar configuración personalizada de radicado al cambiar de preset
+    setSettings(prev => ({
+      ...preset.settings,
+      radicado_prefix: prev.radicado_prefix,
+      radicado_include_year: prev.radicado_include_year,
+      radicado_pad_length: prev.radicado_pad_length,
+    }))
     setSavedBanner(false)
   }
 
@@ -349,6 +356,120 @@ export function InstitutionModulesModal({
                       className="h-9 bg-white text-sm disabled:opacity-50"
                     />
                     <p className="text-[10px] text-slate-500">Expiración automática del enlace HC.</p>
+                  </div>
+                </div>
+
+                {/* Custom Institutional Radicado Format */}
+                <div className="pt-3 border-t border-slate-200 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <h5 className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                        Formato de Radicado Institucional (Consecutivo Automático)
+                      </h5>
+                      <p className="text-[11px] text-slate-500">
+                        Solo aplica a solicitudes nuevas; las solicitudes históricas conservan su radicado intacto.
+                      </p>
+                    </div>
+                    <div className="inline-flex items-center gap-1.5 bg-white border border-teal-200 rounded-lg px-2.5 py-1 text-xs shrink-0">
+                      <span className="text-[10px] font-bold uppercase text-slate-400">Vista previa:</span>
+                      <span className="font-mono font-extrabold text-teal-800">
+                        {formatCustomRadicado({
+                          prefix: settings.radicado_prefix,
+                          sequenceNumber: 1,
+                          year: new Date().getFullYear(),
+                          includeYear: settings.radicado_include_year,
+                          padLength: settings.radicado_pad_length,
+                        })}
+                      </span>
+                      {settings.radicado_include_year && (
+                        <span className="text-[10px] text-slate-400 font-mono">
+                          → {new Date().getFullYear() + 1}:{' '}
+                          {formatCustomRadicado({
+                            prefix: settings.radicado_prefix,
+                            sequenceNumber: 1,
+                            year: new Date().getFullYear() + 1,
+                            includeYear: true,
+                            padLength: settings.radicado_pad_length,
+                          })}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between">
+                        <Label className="text-xs font-semibold text-slate-700">Prefijo (2–10 letras)</Label>
+                        {!settings.radicado_prefix && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSettings(prev => ({
+                                ...prev,
+                                radicado_prefix: suggestRadicadoPrefix(institutionName),
+                              }))
+                            }
+                            className="text-[10px] font-bold text-teal-700 hover:underline"
+                          >
+                            Sugerir ({suggestRadicadoPrefix(institutionName)})
+                          </button>
+                        )}
+                      </div>
+                      <Input
+                        value={settings.radicado_prefix}
+                        maxLength={10}
+                        placeholder="Ej: ODI, TYF"
+                        onChange={e =>
+                          setSettings(prev => ({
+                            ...prev,
+                            radicado_prefix: sanitizeRadicadoPrefix(e.target.value),
+                          }))
+                        }
+                        className="h-9 bg-white text-sm font-mono uppercase tracking-wider"
+                      />
+                      <p className="text-[10px] text-slate-500">Vacío usa prefijo estándar RAD.</p>
+                    </div>
+
+                    <div className="space-y-1">
+                      <Label className="text-xs font-semibold text-slate-700">Dígitos del consecutivo</Label>
+                      <select
+                        value={settings.radicado_pad_length}
+                        onChange={e =>
+                          setSettings(prev => ({
+                            ...prev,
+                            radicado_pad_length: Number(e.target.value) || 4,
+                          }))
+                        }
+                        className="flex h-9 w-full rounded-md border border-slate-200 bg-white px-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
+                      >
+                        <option value={4}>4 dígitos (0001)</option>
+                        <option value={5}>5 dígitos (00001)</option>
+                        <option value={3}>3 dígitos (001)</option>
+                      </select>
+                      <p className="text-[10px] text-slate-500">Crece automáticamente al pasar 9999.</p>
+                    </div>
+
+                    <div className="space-y-1 flex flex-col justify-center">
+                      <label className="flex items-start gap-2 text-xs font-semibold text-slate-700 cursor-pointer pt-2">
+                        <input
+                          type="checkbox"
+                          checked={settings.radicado_include_year}
+                          onChange={e =>
+                            setSettings(prev => ({
+                              ...prev,
+                              radicado_include_year: e.target.checked,
+                            }))
+                          }
+                          className="mt-0.5"
+                        />
+                        <span>
+                          Incluir año corto (26, 27…)
+                          <span className="block text-[10px] font-normal text-slate-500">
+                            Reinicia el consecutivo a 0001 automáticamente al iniciar cada año.
+                          </span>
+                        </span>
+                      </label>
+                    </div>
                   </div>
                 </div>
               </div>

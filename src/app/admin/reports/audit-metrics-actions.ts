@@ -8,6 +8,7 @@ import {
   type RawAuditRequestRow,
   type RawDeliveryLinkMetricRow,
 } from '@/lib/clinical-audit-metrics'
+import { isClinicalHistoryAuditTarget } from '@/lib/clinical-audit'
 
 function getAdminClient() {
   return createAdminClient(
@@ -104,7 +105,24 @@ export async function fetchClinicalAuditReport(
       ? (linksRes.data as RawDeliveryLinkMetricRow[])
       : []
 
-  const requestRows = (reqRes.data || []) as RawAuditRequestRow[]
+  const rawRequestRows = (reqRes.data || []) as RawAuditRequestRow[]
+  // En clínicas mixtas Suite Completa (ej. ODIECO: Citas + HC), los indicadores de Auditoría HC
+  // filtran solo trámites de Historia Clínica (o casos auditados) para no mezclar citas odontológicas.
+  const requestRows = ctx.modules.appointments
+    ? rawRequestRows.filter(r => {
+        const pJson = (r.patient_data_json || {}) as Record<string, any>
+        const svc = pJson['Tipo de Solicitud'] || pJson['Tipo de Cita'] || pJson['Servicio'] || null
+        return isClinicalHistoryAuditTarget({
+          appointmentsModuleEnabled: true,
+          type: r.type,
+          service: svc,
+          auditStatus: r.audit_status,
+          assignedAuditorId: r.assigned_auditor_id,
+          directDeliveryWithoutAudit: r.direct_delivery_without_audit,
+          status: r.status,
+        })
+      })
+    : rawRequestRows
   const requestIdSet = new Set(requestRows.map(r => r.id))
 
   // Contar entregas registradas por canales externos (sin migración SQL extra, desde request_history)

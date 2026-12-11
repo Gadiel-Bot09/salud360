@@ -814,7 +814,7 @@ export function InternalChatWorkspace({
                   Comunicación interna privada y en tiempo real
                 </h2>
                 <p className="text-xs text-slate-500 leading-relaxed">
-                  Coordina rápidamente entre <strong>Auditoría Médica/Legal</strong>, <strong>Gestión Documental</strong> y <strong>Administración</strong>. Puedes mencionar radicados (ej. <code className="bg-white px-1.5 py-0.5 rounded border text-teal-700 font-mono">RAD-2026-...</code>) para abrirlos con un clic.
+                  Coordina rápidamente entre <strong>Auditoría Médica/Legal</strong>, <strong>Gestión Documental</strong> y <strong>Administración</strong>. Puedes mencionar radicados (ej. <code className="bg-white px-1.5 py-0.5 rounded border text-teal-700 font-mono">ODI-26-0001</code> o <code className="bg-white px-1.5 py-0.5 rounded border text-teal-700 font-mono">TYF-26-0001</code>) para abrirlos con un clic.
                 </p>
               </div>
               <div className="flex items-center gap-2.5 pt-1">

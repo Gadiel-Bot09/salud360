@@ -5,7 +5,7 @@ import { getCurrentInstitutionModuleContext } from '@/lib/modules-server'
 import { ModuleDisabledState } from '@/components/admin/module-disabled-state'
 import { AuditQueueTable, type AuditQueueRow } from '@/components/admin/audit-queue-table'
 import type { AuditorCandidate } from '@/components/admin/clinical-audit-panel'
-import { normalizeAuditStatus, filterEligibleAuditors } from '@/lib/clinical-audit'
+import { normalizeAuditStatus, filterEligibleAuditors, isClinicalHistoryAuditTarget } from '@/lib/clinical-audit'
 import { ClipboardCheck, Building2 } from 'lucide-react'
 
 export const dynamic = 'force-dynamic'
@@ -117,7 +117,28 @@ export default async function ClinicalAuditQueuePage({
     reqErr && reqErr.message?.toLowerCase().includes('audit_status')
   )
 
-  const rows: AuditQueueRow[] = reqRows.map(r => {
+  const targetInstRow = moduleCtx.isGlobalSuperAdmin
+    ? (institutionsList as any[])?.find(i => i.id === targetInstitutionId)
+    : null
+  const targetAppointmentsEnabled = moduleCtx.isGlobalSuperAdmin
+    ? Boolean(targetInstRow?.settings_json?.modules?.appointments ?? true)
+    : moduleCtx.modules.appointments
+
+  const rows: AuditQueueRow[] = reqRows
+    .filter(r => {
+      const pJson = (r.patient_data_json || {}) as Record<string, any>
+      const svc = pJson['Tipo de Solicitud'] || pJson['Tipo de Cita'] || pJson['Servicio'] || null
+      return isClinicalHistoryAuditTarget({
+        appointmentsModuleEnabled: targetAppointmentsEnabled,
+        type: r.type,
+        service: svc,
+        auditStatus: r.audit_status,
+        assignedAuditorId: r.assigned_auditor_id,
+        directDeliveryWithoutAudit: r.direct_delivery_without_audit,
+        status: r.status,
+      })
+    })
+    .map(r => {
     const pJson = (r.patient_data_json || {}) as Record<string, any>
     return {
       id: r.id,

@@ -631,7 +631,7 @@ export default function ConsultaPage() {
                   <Input
                     id="radicado"
                     name="radicado"
-                    placeholder="Ej: RAD-2024-SYS-ABC123"
+                    placeholder="Ej: ODI-26-0001, TYF-26-0001 o RAD-2026-..."
                     className="h-12 text-base uppercase font-mono border-slate-200 focus:border-teal-400 rounded-xl tracking-wider"
                   />
                 </div>

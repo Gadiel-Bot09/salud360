@@ -43,6 +43,7 @@ import {
   normalizeAuditStatus,
   evaluateHybridDelivery,
   validateDocumentalDelivery,
+  isClinicalHistoryAuditTarget,
   filterEligibleAuditors,
   normalizeDeliveryChannel,
   detectLatestDeliveryChannel,
@@ -134,6 +135,23 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
   const instModules = resolveInstitutionModules((institutionResult.data as any)?.settings_json)
   const instModuleSettings = resolveModuleSettings((institutionResult.data as any)?.settings_json)
   const currentAuditStatus = normalizeAuditStatus((requestRaw as any).audit_status)
+
+  // En instituciones mixtas Suite Completa (ej. ODIECO: Citas + HC), el bloqueo de Auditoría HC
+  // aplica únicamente a solicitudes de Historia Clínica (las citas médicas siguen 100% ágiles).
+  const rawJsonForAudit = (requestRaw.patient_data_json || {}) as Record<string, any>
+  const rawServiceForAudit =
+    rawJsonForAudit['Tipo de Solicitud'] || rawJsonForAudit['Tipo de Cita'] || rawJsonForAudit['Servicio'] || null
+  const isClinicalAuditTarget =
+    instModules.clinical_history_audit &&
+    isClinicalHistoryAuditTarget({
+      appointmentsModuleEnabled: instModules.appointments,
+      type: requestRaw.type,
+      service: rawServiceForAudit,
+      auditStatus: currentAuditStatus,
+      assignedAuditorId: (requestRaw as any).assigned_auditor_id || null,
+      directDeliveryWithoutAudit: Boolean((requestRaw as any).direct_delivery_without_audit),
+      status: requestRaw.status,
+    })
 
   // Datos exclusivos de Auditoría HC y Enlaces Seguros (solo si el módulo está activo — 0 consultas extra para ODIECO)
   let auditorCandidates: AuditorCandidate[] = []
@@ -299,7 +317,7 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
 
     // Doble validación en servidor de la regla dual de Auditoría HC / Gestión Documental
     const deliveryValidation = validateDocumentalDelivery({
-      auditModuleEnabled: instModules.clinical_history_audit,
+      auditModuleEnabled: isClinicalAuditTarget,
       auditStatus: currentAuditStatus,
       newStatus,
       hasAttachments: totalUploadedCount > 0,
@@ -869,8 +887,8 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
               </div>
             )}
 
-            {/* 3B. Clinical History Audit & Documental Governance Panel (only when module enabled) */}
-            {instModules.clinical_history_audit && (
+            {/* 3B. Clinical History Audit & Documental Governance Panel (only when module enabled and request applies) */}
+            {isClinicalAuditTarget && (
               <ClinicalAuditPanel
                 requestId={request.id}
                 requestStatus={request.status}
@@ -946,7 +964,7 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
                   defaultService={servicio}
                   enableAppointments={instModules.appointments}
                   requestId={request.id}
-                  enableClinicalAudit={instModules.clinical_history_audit}
+                  enableClinicalAudit={isClinicalAuditTarget}
                   auditStatus={currentAuditStatus}
                   auditAuthorizedScope={(requestRaw as any).audit_authorized_scope || null}
                   auditDecisionNotes={(requestRaw as any).audit_decision_notes || null}

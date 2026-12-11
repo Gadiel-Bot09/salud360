@@ -4,6 +4,8 @@ import { createClient as createServerClient } from '@/lib/supabase/server'
 import { sendEmailConfirmation } from '@/lib/brevo'
 import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3'
 import { generateLegalDocuments } from '@/lib/document-generator'
+import { resolveModuleSettings } from '@/lib/modules'
+import { formatCustomRadicado, formatFallbackRadicado } from '@/lib/radicado'
 import { nowCO } from '@/lib/utils'
 
 export async function POST(request: Request) {
@@ -95,10 +97,41 @@ export async function POST(request: Request) {
         patientData['fullName'] = fullName || ''
         patientData['phone'] = phone || ''
 
-        // Generate Radicado: RAD-{AÑO}-{SYS}-{SECUENCIAL}
+        // Generate Radicado: Personalizado por institución con consecutivo anual atómico (ej. ODI-26-0001 / TYF-26-0001)
         const year = nowCO().getFullYear()
-        const shortId = Math.random().toString(36).substring(2, 8).toUpperCase()
-        const radicado = `RAD-${year}-SYS-${shortId}`
+        const { data: instConfigRow } = await supabase
+            .from('institutions')
+            .select('settings_json')
+            .eq('id', institutionId)
+            .single()
+
+        const instModuleSettings = resolveModuleSettings((instConfigRow as any)?.settings_json)
+        const counterYear = instModuleSettings.radicado_include_year ? year : 0
+
+        let radicado = ''
+        const { data: seqData, error: seqErr } = await supabase.rpc('next_radicado_number', {
+            p_institution_id: institutionId,
+            p_year: counterYear,
+        })
+
+        if (!seqErr && typeof seqData === 'number' && seqData > 0) {
+            radicado = formatCustomRadicado({
+                prefix: instModuleSettings.radicado_prefix,
+                sequenceNumber: seqData,
+                year,
+                includeYear: instModuleSettings.radicado_include_year,
+                padLength: instModuleSettings.radicado_pad_length,
+            })
+        } else {
+            // Fallback seguro si una BD legacy aún no ejecuta 20261211_custom_radicado_counter.sql
+            const shortId = Math.random().toString(36).substring(2, 8).toUpperCase()
+            radicado = formatFallbackRadicado({
+                prefix: instModuleSettings.radicado_prefix,
+                year,
+                includeYear: instModuleSettings.radicado_include_year,
+                randomCode: shortId,
+            })
+        }
 
         // Insert Request (Relacionada a su Institución por RLS)
         const { data: requestData, error: requestError } = await supabase

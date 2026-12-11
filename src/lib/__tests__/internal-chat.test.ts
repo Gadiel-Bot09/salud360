@@ -36,13 +36,15 @@ describe('Internal Real-Time Private Chat Domain (src/lib/internal-chat.ts)', ()
     expect(step5).toEqual({ '✅': ['u1'] })
   })
 
-  it('detecta radicados en mensajes para crear enlaces rápidos a Solicitudes', () => {
-    const tokens = splitMessageRadicadoTokens('Por favor revisa RAD-2026-TRA-00421 y también rad-2026-hc-99 gracias')
+  it('detecta radicados cortos institucionales (ODI-26-0001, TYF-27-0042) e históricos (RAD-...) en mensajes', () => {
+    const tokens = splitMessageRadicadoTokens('Revisa ODI-26-0001, tyf-27-0042 y el antiguo RAD-2026-SYS-AB12CD gracias')
     expect(tokens).toEqual([
-      { type: 'text', value: 'Por favor revisa ' },
-      { type: 'radicado', value: 'RAD-2026-TRA-00421' },
-      { type: 'text', value: ' y también ' },
-      { type: 'radicado', value: 'RAD-2026-HC-99' },
+      { type: 'text', value: 'Revisa ' },
+      { type: 'radicado', value: 'ODI-26-0001' },
+      { type: 'text', value: ', ' },
+      { type: 'radicado', value: 'TYF-27-0042' },
+      { type: 'text', value: ' y el antiguo ' },
+      { type: 'radicado', value: 'RAD-2026-SYS-AB12CD' },
       { type: 'text', value: ' gracias' },
     ])
   })

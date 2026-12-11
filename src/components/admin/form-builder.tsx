@@ -17,7 +17,7 @@ import {
 // Import types and utilities from the shared neutral module (NO 'use client')
 // Server files MUST import directly from '@/lib/form-template' — NOT from here.
 import type { FormFieldType, SystemRole, SubField, FormField, RequestType, FormTemplate } from '@/lib/form-template'
-import { DEFAULT_TEMPLATE, CLINICAL_HISTORY_TEMPLATE, parseTemplate } from '@/lib/form-template'
+import { DEFAULT_TEMPLATE, CLINICAL_HISTORY_TEMPLATE, mergeClinicalHistoryIntoTemplate, parseTemplate } from '@/lib/form-template'
 
 // Re-export for convenience of client-side consumers
 export type { FormFieldType, SystemRole, SubField, ConditionalOption, FormField, RequestType, FormTemplate } from '@/lib/form-template'
@@ -548,10 +548,19 @@ interface FormBuilderProps {
   templateId: string | null
   institutionId: string
   enableConditionalForms?: boolean
+  enableAppointments?: boolean
   onSave: (template: FormTemplate, name: string, institutionId: string) => Promise<{ success: boolean; error?: string }>
 }
 
-export function FormBuilder({ initialTemplate, initialTemplateName, templateId, institutionId, enableConditionalForms = false, onSave }: FormBuilderProps) {
+export function FormBuilder({
+  initialTemplate,
+  initialTemplateName,
+  templateId,
+  institutionId,
+  enableConditionalForms = false,
+  enableAppointments = false,
+  onSave,
+}: FormBuilderProps) {
   const router = useRouter()
   const [template, setTemplate] = useState<FormTemplate>(initialTemplate || DEFAULT_TEMPLATE)
   const [templateName, setTemplateName] = useState(initialTemplateName || 'Formulario de Radicación')
@@ -598,6 +607,37 @@ export function FormBuilder({ initialTemplate, initialTemplateName, templateId, 
       router.refresh()
     } else {
       toast({ title: 'Error al Guardar', description: result.error, variant: 'destructive' })
+    }
+  }
+
+  const handleMergeHcIntoCurrentForm = async () => {
+    const { template: merged, added } = mergeClinicalHistoryIntoTemplate(template)
+    if (!added) {
+      toast({
+        title: 'Trámite de Historia Clínica ya existente',
+        description: 'Tu formulario ya incluye un tipo de trámite de Historia Clínica. Puedes editarlo en la pestaña «Tipos de Trámite».',
+      })
+      setActiveTab('types')
+      return
+    }
+    setTemplate(merged)
+    setActiveTab('types')
+    setLoadingPreset(true)
+    const result = await onSave(merged, templateName, institutionId)
+    setLoadingPreset(false)
+    if (result.success) {
+      toast({
+        title: '✅ Historia Clínica agregada sin tocar tu formulario de Citas',
+        description: 'Se añadió el trámite «Solicitud de Copia de Historia Clínica» con sus anexos condicionales y Firma Digital preservando el 100% de tus campos actuales.',
+        className: 'bg-green-50 border-green-200',
+      })
+      router.refresh()
+    } else {
+      toast({
+        title: 'Trámite agregado en el editor',
+        description: result.error || 'Presiona «Publicar Cambios» para guardarlo.',
+        variant: 'destructive',
+      })
     }
   }
 
@@ -661,29 +701,54 @@ export function FormBuilder({ initialTemplate, initialTemplateName, templateId, 
               Módulo Formularios Condicionales HC Activo
             </p>
             <p className="text-xs text-purple-700">
-              Carga en 1 clic la estructura condicional oficial (Titular, Tercero Autorizado, Paciente Fallecido y Menor de Edad) con sus anexos y firma digital.
+              {enableAppointments
+                ? 'Agrega el trámite oficial de Historia Clínica (Titular, Tercero, Fallecido, Menor + Firma Digital) SIN borrar ni modificar tus campos actuales de Citas.'
+                : 'Carga en 1 clic la estructura condicional oficial (Titular, Tercero Autorizado, Paciente Fallecido y Menor de Edad) con sus anexos y firma digital.'}
             </p>
           </div>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={loadingPreset || loading}
-            onClick={handleLoadAndPublishHcPreset}
-            className="shrink-0 border-purple-300 bg-white text-purple-800 hover:bg-purple-50 font-semibold gap-1.5"
-          >
-            {loadingPreset ? (
-              <>
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                Cargando y publicando...
-              </>
-            ) : (
-              <>
-                <Sparkles className="w-3.5 h-3.5" />
-                Cargar y Publicar Plantilla HC
-              </>
-            )}
-          </Button>
+          {enableAppointments ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={loadingPreset || loading}
+              onClick={handleMergeHcIntoCurrentForm}
+              className="shrink-0 border-purple-300 bg-white text-purple-800 hover:bg-purple-50 font-semibold gap-1.5"
+            >
+              {loadingPreset ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  Agregando y publicando...
+                </>
+              ) : (
+                <>
+                  <Plus className="w-3.5 h-3.5" />
+                  Agregar Historia Clínica (sin borrar citas)
+                </>
+              )}
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={loadingPreset || loading}
+              onClick={handleLoadAndPublishHcPreset}
+              className="shrink-0 border-purple-300 bg-white text-purple-800 hover:bg-purple-50 font-semibold gap-1.5"
+            >
+              {loadingPreset ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  Cargando y publicando...
+                </>
+              ) : (
+                <>
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Cargar y Publicar Plantilla HC
+                </>
+              )}
+            </Button>
+          )}
         </div>
       )}
 

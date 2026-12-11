@@ -227,6 +227,46 @@ export interface DeliveryValidationResult {
 }
 
 /**
+ * Determina si una solicitud específica debe entrar al flujo de Auditoría HC / Gestión Documental:
+ * - En clínicas exclusivas de HC (`appointmentsModuleEnabled = false`, ej. Traumas y Fracturas):
+ *   TODAS las solicitudes pasan por el flujo de Auditoría HC.
+ * - En instituciones mixtas Suite Completa (`appointmentsModuleEnabled = true`, ej. ODIECO):
+ *   Solo las solicitudes de Historia Clínica / Epicrisis / Exámenes (o cualquier solicitud ya asignada
+ *   manualmente a Auditoría) activan el bloqueo de auditoría, dejando las Citas Médicas 100% ágiles
+ *   y sin mezclar miles de citas históricas en la bandeja de Auditoría HC.
+ */
+export function isClinicalHistoryAuditTarget(params: {
+  appointmentsModuleEnabled: boolean
+  type?: string | null
+  service?: string | null
+  auditStatus?: string | null
+  assignedAuditorId?: string | null
+  directDeliveryWithoutAudit?: boolean | null
+  status?: string | null
+}): boolean {
+  if (!params.appointmentsModuleEnabled) return true
+
+  const normAudit = normalizeAuditStatus(params.auditStatus)
+  if (
+    normAudit !== 'not_required' ||
+    Boolean(params.assignedAuditorId) ||
+    Boolean(params.directDeliveryWithoutAudit) ||
+    params.status === 'partial_delivery'
+  ) {
+    return true
+  }
+
+  const combined = `${params.type || ''} ${params.service || ''}`
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+
+  return /(historia\s*clinica|epicrisis|resumen\s*(de\s*atencion|clinico)|copia\s*(de\s*)?(hc|historia)|\bhc\b|examenes|imagenes\s*diagnosticas)/i.test(
+    combined
+  )
+}
+
+/**
  * Determina si una solicitud sigue ABIERTA para seguimiento de Auditoría HC y reloj SLA.
  * Nota: 'partial_delivery' (Entrega Parcial) SIEMPRE se considera ABIERTA hasta que se entregue
  * la totalidad de la documentación ('responded' / 'closed').

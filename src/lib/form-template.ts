@@ -171,3 +171,47 @@ export function parseTemplate(rawJson: unknown): FormTemplate {
     requestTypes: JSON.parse(JSON.stringify(DEFAULT_TEMPLATE.requestTypes)),
   }
 }
+
+/**
+ * Integra de forma NO destructiva el trámite "Solicitud de Copia de Historia Clínica"
+ * dentro de un formulario ya activo en producción (ej. ODIECO con citas vigentes),
+ * preservando el 100% de sus campos y trámites actuales.
+ * Usa `onlySystemFields: true` para que, cuando el paciente elija Historia Clínica,
+ * vea únicamente sus datos de identificación + Tipo de Solicitante + anexos + Firma Digital.
+ */
+export function mergeClinicalHistoryIntoTemplate(current: FormTemplate): {
+  template: FormTemplate
+  added: boolean
+} {
+  const cloned: FormTemplate = JSON.parse(JSON.stringify(current))
+  const existingTypes = Array.isArray(cloned.requestTypes) ? cloned.requestTypes : []
+
+  const alreadyHasHc = existingTypes.some(rt =>
+    (rt.label || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .includes('historia clinica')
+  )
+
+  if (alreadyHasHc) {
+    return { template: cloned, added: false }
+  }
+
+  const hcFields = CLINICAL_HISTORY_TEMPLATE.fields.filter(f => !f.systemRole)
+  const hcRequestType: RequestType = {
+    id: 'rt-hc-copia',
+    label: 'Solicitud de Copia de Historia Clínica',
+    onlySystemFields: true,
+    conditionalFields: JSON.parse(JSON.stringify(hcFields)),
+  }
+
+  return {
+    template: {
+      ...cloned,
+      version: 2,
+      requestTypes: [...existingTypes, hcRequestType],
+    },
+    added: true,
+  }
+}

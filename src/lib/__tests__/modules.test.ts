@@ -72,12 +72,18 @@ describe('Institution Feature Flags (src/lib/modules.ts)', () => {
           sla_alert_days: 0,
           hybrid_threshold_mb: 99,
           delivery_link_expiry_days: 30,
+          radicado_prefix: ' odi- ',
+          radicado_include_year: true,
+          radicado_pad_length: 4,
         },
       })
     ).toEqual({
       sla_alert_days: 1,
       hybrid_threshold_mb: 20,
       delivery_link_expiry_days: 30,
+      radicado_prefix: 'ODI',
+      radicado_include_year: true,
+      radicado_pad_length: 4,
     })
   })
 })

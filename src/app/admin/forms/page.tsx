@@ -157,6 +157,7 @@ async function DataLoader({ activeInstitutionId, supabase }: { activeInstitution
               templateId={template?.id || null} 
               institutionId={activeInstitutionId} 
               enableConditionalForms={instModules.conditional_forms}
+              enableAppointments={instModules.appointments}
               onSave={saveFormTemplate} 
            />
         </div>

@@ -11,6 +11,7 @@ import {
   isPendingForAuditor,
   detectLatestDeliveryChannel,
   normalizeDeliveryChannel,
+  isClinicalHistoryAuditTarget,
 } from '../clinical-audit'
 
 const MB = 1024 * 1024
@@ -337,5 +338,27 @@ describe('Clinical Audit Governance & Hybrid Delivery (src/lib/clinical-audit.ts
         { action: 'Solicitud radicada', created_at: '2026-12-09T10:00:00Z' },
       ])
     ).toBe('external_email')
+  })
+
+  it('distingue correctamente trámites de Historia Clínica vs Citas en clínicas mixtas Suite Completa (ODIECO)', () => {
+    // Clínica pura de HC (Traumas y Fracturas): todo entra a auditoría
+    expect(
+      isClinicalHistoryAuditTarget({ appointmentsModuleEnabled: false, type: 'Petición General' })
+    ).toBe(true)
+
+    // Clínica mixta Suite Completa (ODIECO): Citas NO se bloquean, Historia Clínica SÍ entra a auditoría
+    expect(
+      isClinicalHistoryAuditTarget({ appointmentsModuleEnabled: true, type: 'Cita Médica', service: 'Endodoncia' })
+    ).toBe(false)
+    expect(
+      isClinicalHistoryAuditTarget({ appointmentsModuleEnabled: true, type: 'Solicitud de Copia de Historia Clínica' })
+    ).toBe(true)
+    expect(
+      isClinicalHistoryAuditTarget({ appointmentsModuleEnabled: true, type: 'Petición', service: 'Resumen de Atención / Epicrisis' })
+    ).toBe(true)
+    // Si alguien asigna manualmente una cita a auditoría, también entra
+    expect(
+      isClinicalHistoryAuditTarget({ appointmentsModuleEnabled: true, type: 'Cita Médica', auditStatus: 'in_audit' })
+    ).toBe(true)
   })
 })
