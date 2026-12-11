@@ -79,4 +79,63 @@ describe('Custom Institutional Radicado & Non-Destructive Form Merge', () => {
     expect(second.updated).toBe(false)
     expect(second.template.requestTypes.length).toBe(3)
   })
+
+  it('reemplaza la opción antigua de prueba con sub-opciones vacías ("Tipo de Solicitud de HC" -> "Paciente") por la plantilla oficial de 4 perfiles', () => {
+    const legacyTestOdiecoForm = {
+      ...JSON.parse(JSON.stringify(DEFAULT_TEMPLATE)),
+      requestTypes: [
+        { id: 'rt-cita', label: 'Solicitud de Cita', conditionalFields: [] },
+        { id: 'rt-proc', label: 'Procedimientos', conditionalFields: [] },
+        {
+          id: 'rt-hc-legacy',
+          label: 'Solicitud de Historia Clínicas',
+          onlySystemFields: true,
+          conditionalFields: [
+            {
+              id: 'old-hc-type',
+              label: 'Tipo de Solicitud de HC',
+              type: 'select' as const,
+              required: true,
+              hasConditionalOptions: true,
+              conditionalOptions: [
+                { value: 'Paciente', fields: [] },
+                { value: 'Tercero', fields: [] },
+                { value: 'Familiar', fields: [] },
+              ],
+            },
+            { id: 'old-sig', label: 'Firma', type: 'signature' as const, required: true },
+          ],
+        },
+      ],
+    }
+
+    const res = mergeClinicalHistoryIntoTemplate(legacyTestOdiecoForm)
+    expect(res.added).toBe(false)
+    expect(res.updated).toBe(true)
+    expect(res.template.requestTypes.length).toBe(3)
+    expect(res.template.requestTypes[0].label).toBe('Solicitud de Cita')
+    expect(res.template.requestTypes[1].label).toBe('Procedimientos')
+
+    const hc = res.template.requestTypes[2]
+    expect(hc.label).toBe('Solicitud de Historia Clínica')
+    expect(hc.onlySystemFields).toBe(true)
+
+    const applicantField = hc.conditionalFields.find(f => f.hasConditionalOptions)
+    expect(applicantField?.label).toBe('Tipo de Solicitante')
+    expect(applicantField?.conditionalOptions?.map(o => o.value)).toEqual([
+      'Titular (Paciente)',
+      'Tercero Autorizado',
+      'Familiar de Paciente Fallecido',
+      'Padre / Representante Legal (Menor de Edad)',
+    ])
+    // Cada perfil debe traer sus subcampos y anexos poblados
+    for (const opt of applicantField?.conditionalOptions || []) {
+      expect(opt.fields.length).toBeGreaterThanOrEqual(3)
+    }
+
+    // Segunda ejecución es idempotente
+    const again = mergeClinicalHistoryIntoTemplate(res.template)
+    expect(again.added).toBe(false)
+    expect(again.updated).toBe(false)
+  })
 })

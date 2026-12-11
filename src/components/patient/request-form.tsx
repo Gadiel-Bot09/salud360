@@ -177,7 +177,7 @@ function FieldRenderer({
     ? (field.conditionalOptions?.find((o) => o.value === selectedOption)?.fields ?? [])
     : []
 
-  const isWide = field.type === 'file' || field.type === 'textarea'
+  const isWide = field.type === 'file' || field.type === 'textarea' || field.type === 'signature' || Boolean(field.hasConditionalOptions)
 
   const fileLabels = field.type === 'file' && field.options && field.options.length > 0
     ? field.options.filter(Boolean)
@@ -957,7 +957,7 @@ export function RequestForm({
               if (!shouldShow(cf)) return null
               return (
                 <FieldRenderer
-                  key={cf.id}
+                  key={`${selectedRequestType.id}-${cf.id}`}
                   field={cf}
                   namePrefix={`rt__${selectedRequestType.id}`}
                   brandColors={brandColors}

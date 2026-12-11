@@ -172,15 +172,42 @@ export function parseTemplate(rawJson: unknown): FormTemplate {
   }
 }
 
+const OFFICIAL_HC_PROFILES = [
+  'Titular (Paciente)',
+  'Tercero Autorizado',
+  'Familiar de Paciente Fallecido',
+  'Padre / Representante Legal (Menor de Edad)',
+]
+
+function isOfficialClinicalHistoryRequestType(rt: RequestType): boolean {
+  if (!rt.onlySystemFields) return false
+  if ((rt.label || '').trim() !== 'Solicitud de Historia Clínica') return false
+  if (!Array.isArray(rt.conditionalFields)) return false
+
+  const hasSignature = rt.conditionalFields.some(cf => cf.type === 'signature')
+  if (!hasSignature) return false
+
+  const applicantField = rt.conditionalFields.find(
+    cf => cf.type === 'select' && cf.hasConditionalOptions && Array.isArray(cf.conditionalOptions)
+  )
+  if (!applicantField?.conditionalOptions) return false
+
+  return OFFICIAL_HC_PROFILES.every(profile => {
+    const match = applicantField.conditionalOptions!.find(opt => opt.value === profile)
+    return Boolean(match && Array.isArray(match.fields) && match.fields.length >= 2)
+  })
+}
+
 /**
  * Integra o actualiza de forma NO destructiva el trámite "Solicitud de Historia Clínica"
  * dentro de un formulario ya activo en producción (ej. ODIECO con citas vigentes),
  * preservando el 100% de sus campos y trámites actuales (Citas, Procedimientos, etc.).
- * - Si ya existía una opción antigua/de prueba (ej. "Solicitud de Historia Clínicas") sin la
- *   estructura condicional oficial, la ACTUALIZA en su mismo lugar para evitar duplicados y ambigüedad.
+ * - Si ya existía una opción antigua/de prueba (ej. "Solicitud de Historia Clínicas" con
+ *   opciones vacías como "Paciente") sin la estructura condicional oficial completa, la
+ *   REEMPLAZA en su misma posición sin duplicar ni tocar los trámites de Citas.
  * - Usa `onlySystemFields: true` para ocultar los campos propios de citas (EPS, Tipo de Solicitud, etc.)
  *   cuando el paciente elige Historia Clínica, mostrando únicamente los 5 datos básicos del paciente
- *   + Tipo de Solicitante (Titular/Tercero/Fallecido/Menor), anexos y Firma Digital.
+ *   + Tipo de Solicitante (Titular/Tercero/Fallecido/Menor), sus anexos dinámicos y Firma Digital.
  */
 export function mergeClinicalHistoryIntoTemplate(current: FormTemplate): {
   template: FormTemplate
@@ -198,31 +225,37 @@ export function mergeClinicalHistoryIntoTemplate(current: FormTemplate): {
     conditionalFields: JSON.parse(JSON.stringify(hcFields)),
   }
 
-  const existingHcIndex = existingTypes.findIndex(rt =>
+  const matchesHc = (rt: RequestType) =>
     (rt.label || '')
       .normalize('NFD')
       .replace(/[\u0300-\u036f]/g, '')
       .toLowerCase()
       .includes('historia clinica')
-  )
+
+  const existingHcIndex = existingTypes.findIndex(matchesHc)
 
   if (existingHcIndex >= 0) {
     const existing = existingTypes[existingHcIndex]
-    const alreadyConfigured =
-      Boolean(existing.onlySystemFields) &&
-      Array.isArray(existing.conditionalFields) &&
-      existing.conditionalFields.some(cf => cf.hasConditionalOptions && (cf.conditionalOptions?.length || 0) >= 3)
+    const duplicateHcCount = existingTypes.filter(matchesHc).length
 
-    if (alreadyConfigured) {
+    if (duplicateHcCount === 1 && isOfficialClinicalHistoryRequestType(existing)) {
       return { template: cloned, added: false, updated: false }
     }
 
-    // Reemplaza la opción antigua/de prueba en su misma posición sin duplicar ni tocar Citas
-    const nextTypes = [...existingTypes]
-    nextTypes[existingHcIndex] = {
-      ...officialHcRequestType,
-      id: existing.id || officialHcRequestType.id,
-    }
+    // Reemplaza la opción antigua/de prueba en su misma posición y elimina posibles duplicados HC
+    // sin alterar en absoluto Solicitud de Cita, Procedimientos ni ningún campo base de citas.
+    const nextTypes: RequestType[] = []
+    existingTypes.forEach((rt, idx) => {
+      if (idx === existingHcIndex) {
+        nextTypes.push({
+          ...officialHcRequestType,
+          id: existing.id || officialHcRequestType.id,
+        })
+      } else if (!matchesHc(rt)) {
+        nextTypes.push(rt)
+      }
+    })
+
     return {
       template: {
         ...cloned,

@@ -370,7 +370,7 @@ function RequestTypeCard({
             <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Campos adicionales que aparecen al seleccionar este trámite</p>
             {type.conditionalFields.map((cf, i) => (
               <FieldCard key={cf.id} field={cf} isFirst={i === 0} isLast={i === type.conditionalFields.length - 1}
-                allowConditional={false}
+                allowConditional={true}
                 allFields={allFields}
                 onUpdate={(u) => updateCF(i, u)}
                 onRemove={() => removeCF(i)}
@@ -392,7 +392,7 @@ function RequestTypeCard({
 function PreviewFieldInteractive({ field }: { field: FormField }) {
   const [selectedOption, setSelectedOption] = useState('')
   const base = 'w-full border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-600 bg-white focus:outline-none focus:ring-2 focus:ring-teal-600'
-  const isWide = field.type === 'file' || field.type === 'textarea'
+  const isWide = field.type === 'file' || field.type === 'textarea' || field.type === 'signature' || Boolean(field.hasConditionalOptions)
 
   const activeSubFields = field.hasConditionalOptions
     ? (field.conditionalOptions?.find((o) => o.value === selectedOption)?.fields ?? [])
@@ -510,17 +510,6 @@ function FormPreview({ template }: { template: FormTemplate }) {
             </div>
           )}
 
-          {/* Conditional fields for selected type */}
-          {selectedType && selectedType.conditionalFields.length > 0 && (
-            <div className="bg-teal-50 border border-teal-200 rounded-xl p-3 space-y-3">
-              <p className="text-[10px] font-bold text-teal-700 uppercase tracking-widest">Información para: {selectedType.label}</p>
-              {selectedType.conditionalFields.map(cf => {
-                  if (!shouldShow(cf)) return null
-                  return <PreviewFieldInteractive key={cf.id} field={cf} />
-              })}
-            </div>
-          )}
-
           {/* Main fields */}
           <div className="grid grid-cols-2 gap-3">
             {template.fields.map(field => {
@@ -529,6 +518,19 @@ function FormPreview({ template }: { template: FormTemplate }) {
                 return <PreviewFieldInteractive key={field.id} field={field} />
             })}
           </div>
+
+          {/* Conditional fields for selected type */}
+          {selectedType && selectedType.conditionalFields.length > 0 && (
+            <div className="bg-teal-50 border border-teal-200 rounded-xl p-3 space-y-3">
+              <p className="text-[10px] font-bold text-teal-700 uppercase tracking-widest">Información requerida — {selectedType.label}</p>
+              <div className="grid grid-cols-2 gap-3">
+                {selectedType.conditionalFields.map(cf => {
+                    if (!shouldShow(cf)) return null
+                    return <PreviewFieldInteractive key={`${selectedType.id}-${cf.id}`} field={cf} />
+                })}
+              </div>
+            </div>
+          )}
 
           {/* Submit button */}
           <button type="button" className="w-full bg-teal-700 hover:bg-teal-800 text-white py-3 rounded-lg text-sm font-semibold transition-colors mt-2">
@@ -727,7 +729,7 @@ export function FormBuilder({
               ) : (
                 <>
                   <Plus className="w-3.5 h-3.5" />
-                  Agregar Historia Clínica (sin borrar citas)
+                  Activar / Actualizar Historia Clínica (sin borrar citas)
                 </>
               )}
             </Button>
