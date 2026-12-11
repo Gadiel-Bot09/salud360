@@ -611,11 +611,11 @@ export function FormBuilder({
   }
 
   const handleMergeHcIntoCurrentForm = async () => {
-    const { template: merged, added } = mergeClinicalHistoryIntoTemplate(template)
-    if (!added) {
+    const { template: merged, added, updated } = mergeClinicalHistoryIntoTemplate(template)
+    if (!added && !updated) {
       toast({
-        title: 'Trámite de Historia Clínica ya existente',
-        description: 'Tu formulario ya incluye un tipo de trámite de Historia Clínica. Puedes editarlo en la pestaña «Tipos de Trámite».',
+        title: 'Trámite de Historia Clínica ya configurado',
+        description: 'Tu formulario ya cuenta con el trámite oficial condicional de Historia Clínica. Puedes ajustarlo en la pestaña «Tipos de Trámite».',
       })
       setActiveTab('types')
       return
@@ -627,14 +627,18 @@ export function FormBuilder({
     setLoadingPreset(false)
     if (result.success) {
       toast({
-        title: '✅ Historia Clínica agregada sin tocar tu formulario de Citas',
-        description: 'Se añadió el trámite «Solicitud de Copia de Historia Clínica» con sus anexos condicionales y Firma Digital preservando el 100% de tus campos actuales.',
+        title: updated
+          ? '✅ Trámite Historia Clínica actualizado sin tocar tus Citas'
+          : '✅ Historia Clínica agregada sin tocar tu formulario de Citas',
+        description: updated
+          ? 'Se actualizó la opción previa a «Solicitud de Historia Clínica» (ocultando campos de citas, con Titular/Tercero/Fallecido/Menor y Firma Digital) sin duplicados.'
+          : 'Se añadió «Solicitud de Historia Clínica» con anexos condicionales y Firma Digital preservando el 100% de tus campos actuales.',
         className: 'bg-green-50 border-green-200',
       })
       router.refresh()
     } else {
       toast({
-        title: 'Trámite agregado en el editor',
+        title: 'Trámite actualizado en el editor',
         description: result.error || 'Presiona «Publicar Cambios» para guardarlo.',
         variant: 'destructive',
       })

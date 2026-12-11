@@ -490,25 +490,6 @@ function RequestTypeSection({
           <ChevronDown className="pointer-events-none absolute right-3 top-3.5 h-4 w-4 text-slate-400" />
         </div>
       </div>
-
-      {selectedType && selectedType.conditionalFields.length > 0 && (
-        <div
-          className="rounded-xl border p-4 space-y-4 animate-in fade-in slide-in-from-top-2 duration-300"
-          style={{ borderColor: `${brandColors.primary}30`, background: `${brandColors.primary}08` }}
-        >
-          <p className="text-xs font-semibold uppercase tracking-wider flex items-center gap-2"
-            style={{ color: brandColors.primary }}>
-            <span className="w-1.5 h-1.5 rounded-full" style={{ background: brandColors.primary }} />
-            Información requerida — {selectedType.label}
-          </p>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {selectedType.conditionalFields.map(cf => {
-              if (!shouldShow(cf)) return null
-              return <FieldRenderer key={cf.id} field={cf} namePrefix={`rt__${selectedType.id}`} brandColors={brandColors} />
-            })}
-          </div>
-        </div>
-      )}
     </>
   )
 }
@@ -959,6 +940,34 @@ export function RequestForm({
           })}
         </div>
       </div>
+
+      {/* Conditional fields for the selected request type (e.g. Historia Clínica: Tipo de Solicitante + anexos + Firma Digital) */}
+      {selectedRequestType && selectedRequestType.conditionalFields.length > 0 && (
+        <div
+          className="rounded-xl border p-4 md:p-5 space-y-4 animate-in fade-in slide-in-from-top-2 duration-300"
+          style={{ borderColor: `${brandColors.primary}30`, background: `${brandColors.primary}08` }}
+        >
+          <p className="text-xs font-bold uppercase tracking-wider flex items-center gap-2"
+            style={{ color: brandColors.primary }}>
+            <span className="w-1.5 h-1.5 rounded-full" style={{ background: brandColors.primary }} />
+            Información requerida — {selectedRequestType.label}
+          </p>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {selectedRequestType.conditionalFields.map(cf => {
+              if (!shouldShow(cf)) return null
+              return (
+                <FieldRenderer
+                  key={cf.id}
+                  field={cf}
+                  namePrefix={`rt__${selectedRequestType.id}`}
+                  brandColors={brandColors}
+                  canal={canal}
+                />
+              )
+            })}
+          </div>
+        </div>
+      )}
 
       <div className="border-t border-slate-100 pt-6 space-y-5">
         {/* Privacy checkbox */}

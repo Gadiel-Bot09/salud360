@@ -50,27 +50,33 @@ describe('Custom Institutional Radicado & Non-Destructive Form Merge', () => {
     ).toBe('ODI-26-AB12CD')
   })
 
-  it('agrega Historia Clínica al formulario existente de ODIECO sin borrar ni alterar campos de citas', () => {
+  it('agrega o actualiza Historia Clínica en el formulario existente de ODIECO sin duplicados ni pérdida de campos de citas', () => {
     const odiecoForm = {
       ...JSON.parse(JSON.stringify(DEFAULT_TEMPLATE)),
       requestTypes: [
-        { id: 'rt-cita', label: 'Cita Odontológica', conditionalFields: [] },
+        { id: 'rt-cita', label: 'Solicitud de Cita', conditionalFields: [] },
+        { id: 'rt-proc', label: 'Procedimientos', conditionalFields: [] },
+        // Simula la opción antigua de prueba en ODIECO ("Solicitud de Historia Clínicas") sin campos condicionales
+        { id: 'rt-hc-old', label: 'Solicitud de Historia Clínicas', conditionalFields: [] },
       ],
     }
 
-    const first = mergeClinicalHistoryIntoTemplate(odiecoForm)
-    expect(first.added).toBe(true)
-    // Conserva todos los campos y trámites originales intactos
-    expect(first.template.fields.length).toBe(odiecoForm.fields.length)
-    expect(first.template.requestTypes.length).toBe(2)
-    expect(first.template.requestTypes[0].label).toBe('Cita Odontológica')
-    expect(first.template.requestTypes[1].label).toBe('Solicitud de Copia de Historia Clínica')
-    expect(first.template.requestTypes[1].onlySystemFields).toBe(true)
-    expect(first.template.requestTypes[1].conditionalFields.length).toBeGreaterThanOrEqual(2)
+    const upgraded = mergeClinicalHistoryIntoTemplate(odiecoForm)
+    expect(upgraded.added).toBe(false)
+    expect(upgraded.updated).toBe(true)
+    // Conserva los 3 trámites sin duplicar y actualiza en su sitio el de HC
+    expect(upgraded.template.fields.length).toBe(odiecoForm.fields.length)
+    expect(upgraded.template.requestTypes.length).toBe(3)
+    expect(upgraded.template.requestTypes[0].label).toBe('Solicitud de Cita')
+    expect(upgraded.template.requestTypes[1].label).toBe('Procedimientos')
+    expect(upgraded.template.requestTypes[2].label).toBe('Solicitud de Historia Clínica')
+    expect(upgraded.template.requestTypes[2].onlySystemFields).toBe(true)
+    expect(upgraded.template.requestTypes[2].conditionalFields.length).toBeGreaterThanOrEqual(2)
 
-    // Idempotente: no duplica si se presiona dos veces
-    const second = mergeClinicalHistoryIntoTemplate(first.template)
+    // Idempotente: si ya tiene la estructura oficial, no vuelve a modificar
+    const second = mergeClinicalHistoryIntoTemplate(upgraded.template)
     expect(second.added).toBe(false)
-    expect(second.template.requestTypes.length).toBe(2)
+    expect(second.updated).toBe(false)
+    expect(second.template.requestTypes.length).toBe(3)
   })
 })

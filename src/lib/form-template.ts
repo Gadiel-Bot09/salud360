@@ -173,20 +173,32 @@ export function parseTemplate(rawJson: unknown): FormTemplate {
 }
 
 /**
- * Integra de forma NO destructiva el trámite "Solicitud de Copia de Historia Clínica"
+ * Integra o actualiza de forma NO destructiva el trámite "Solicitud de Historia Clínica"
  * dentro de un formulario ya activo en producción (ej. ODIECO con citas vigentes),
- * preservando el 100% de sus campos y trámites actuales.
- * Usa `onlySystemFields: true` para que, cuando el paciente elija Historia Clínica,
- * vea únicamente sus datos de identificación + Tipo de Solicitante + anexos + Firma Digital.
+ * preservando el 100% de sus campos y trámites actuales (Citas, Procedimientos, etc.).
+ * - Si ya existía una opción antigua/de prueba (ej. "Solicitud de Historia Clínicas") sin la
+ *   estructura condicional oficial, la ACTUALIZA en su mismo lugar para evitar duplicados y ambigüedad.
+ * - Usa `onlySystemFields: true` para ocultar los campos propios de citas (EPS, Tipo de Solicitud, etc.)
+ *   cuando el paciente elige Historia Clínica, mostrando únicamente los 5 datos básicos del paciente
+ *   + Tipo de Solicitante (Titular/Tercero/Fallecido/Menor), anexos y Firma Digital.
  */
 export function mergeClinicalHistoryIntoTemplate(current: FormTemplate): {
   template: FormTemplate
   added: boolean
+  updated: boolean
 } {
   const cloned: FormTemplate = JSON.parse(JSON.stringify(current))
   const existingTypes = Array.isArray(cloned.requestTypes) ? cloned.requestTypes : []
 
-  const alreadyHasHc = existingTypes.some(rt =>
+  const hcFields = CLINICAL_HISTORY_TEMPLATE.fields.filter(f => !f.systemRole)
+  const officialHcRequestType: RequestType = {
+    id: 'rt-hc-copia',
+    label: 'Solicitud de Historia Clínica',
+    onlySystemFields: true,
+    conditionalFields: JSON.parse(JSON.stringify(hcFields)),
+  }
+
+  const existingHcIndex = existingTypes.findIndex(rt =>
     (rt.label || '')
       .normalize('NFD')
       .replace(/[\u0300-\u036f]/g, '')
@@ -194,24 +206,41 @@ export function mergeClinicalHistoryIntoTemplate(current: FormTemplate): {
       .includes('historia clinica')
   )
 
-  if (alreadyHasHc) {
-    return { template: cloned, added: false }
-  }
+  if (existingHcIndex >= 0) {
+    const existing = existingTypes[existingHcIndex]
+    const alreadyConfigured =
+      Boolean(existing.onlySystemFields) &&
+      Array.isArray(existing.conditionalFields) &&
+      existing.conditionalFields.some(cf => cf.hasConditionalOptions && (cf.conditionalOptions?.length || 0) >= 3)
 
-  const hcFields = CLINICAL_HISTORY_TEMPLATE.fields.filter(f => !f.systemRole)
-  const hcRequestType: RequestType = {
-    id: 'rt-hc-copia',
-    label: 'Solicitud de Copia de Historia Clínica',
-    onlySystemFields: true,
-    conditionalFields: JSON.parse(JSON.stringify(hcFields)),
+    if (alreadyConfigured) {
+      return { template: cloned, added: false, updated: false }
+    }
+
+    // Reemplaza la opción antigua/de prueba en su misma posición sin duplicar ni tocar Citas
+    const nextTypes = [...existingTypes]
+    nextTypes[existingHcIndex] = {
+      ...officialHcRequestType,
+      id: existing.id || officialHcRequestType.id,
+    }
+    return {
+      template: {
+        ...cloned,
+        version: 2,
+        requestTypes: nextTypes,
+      },
+      added: false,
+      updated: true,
+    }
   }
 
   return {
     template: {
       ...cloned,
       version: 2,
-      requestTypes: [...existingTypes, hcRequestType],
+      requestTypes: [...existingTypes, officialHcRequestType],
     },
     added: true,
+    updated: false,
   }
 }
