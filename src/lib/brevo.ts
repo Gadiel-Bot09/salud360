@@ -235,7 +235,7 @@ export async function sendEmailConfirmation(
   radicado: string,
   patientName: string,
   requestType: string,
-  patientData: Record<string, string> = {},
+  patientData: Record<string, any> = {},
   institution?: EmailInstitution | null
 ) {
   const primary = institution?.colors?.primary || '#0f766e'
@@ -243,8 +243,16 @@ export async function sendEmailConfirmation(
   const instName = (institution?.name || 'Salud360').replace(/\s+/g, ' ').trim()
 
   const detailRows = Object.entries(patientData)
-    .filter(([key]) => !['fullName', 'phone', 'email', 'documentType', 'documentNumber', 'privacy_policy'].includes(key) && !key.startsWith('_'))
-    .map(([key, value], i, arr) => infoRow(key, value, i === arr.length - 1))
+    .filter(
+      ([key, value]) =>
+        !['fullName', 'phone', 'email', 'documentType', 'documentNumber', 'privacy_policy', 'canal'].includes(key) &&
+        !key.startsWith('_') &&
+        value !== null &&
+        value !== undefined &&
+        typeof value !== 'object' &&
+        String(value).trim() !== ''
+    )
+    .map(([key, value], i, arr) => infoRow(key, String(value), i === arr.length - 1))
     .join('')
 
   const body = `

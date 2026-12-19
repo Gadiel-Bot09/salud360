@@ -6,6 +6,12 @@ import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3'
 import { generateLegalDocuments } from '@/lib/document-generator'
 import { resolveModuleSettings } from '@/lib/modules'
 import { formatCustomRadicado, formatFallbackRadicado } from '@/lib/radicado'
+import {
+  REQUESTED_DOCUMENTS_JSON_KEY,
+  buildRequestedDocumentItems,
+  serializeRequestedDocuments,
+  isRequestedDocumentsLabelKey,
+} from '@/lib/requested-documents'
 import { nowCO } from '@/lib/utils'
 
 export async function POST(request: Request) {
@@ -31,7 +37,7 @@ export async function POST(request: Request) {
         const institutionId = formData.get('institutionId') as string
 
         // 2. Dynamic JSON Fields Extraction (Any non-core field except files)
-        const patientData: Record<string, string> = {}
+        const patientData: Record<string, any> = {}
         // Preservar firmas Base64 en memoria para incrustarlas en formatos PDF/DOCX oficiales
         // sin inflar requests.patient_data_json en PostgreSQL
         const signatureMap: Record<string, string> = {}
@@ -57,7 +63,49 @@ export async function POST(request: Request) {
         }
 
         for (const [key, value] of entries) {
-             if (coreKeys.includes(key) || key.startsWith('label__') || key.startsWith('filelabel__') || key === '_requestTypeId' || key === 'preUploadedFiles') continue
+             if (
+                 coreKeys.includes(key) ||
+                 key.startsWith('label__') ||
+                 key.startsWith('filelabel__') ||
+                 key.startsWith('checkboxgroup_req__') ||
+                 key.startsWith('is_hc_docs__') ||
+                 key === '_requestTypeId' ||
+                 key === 'preUploadedFiles'
+             ) continue
+
+             if (key.startsWith('checkboxgroup__')) {
+                 const baseKey = key.replace('checkboxgroup__', '')
+                 const finalKey = labels[baseKey] || baseKey
+                 const isReq = formData.get(`checkboxgroup_req__${baseKey}`) === '1'
+                 const isHcDocs = formData.get(`is_hc_docs__${baseKey}`) === '1' || isRequestedDocumentsLabelKey(finalKey)
+
+                 let rawLabels: string[] = []
+                 try {
+                     const parsed = JSON.parse(String(value || '[]'))
+                     if (Array.isArray(parsed)) rawLabels = parsed.map(String)
+                 } catch { /* ignore invalid json */ }
+
+                 const items = buildRequestedDocumentItems(rawLabels)
+                 if (isReq && items.length === 0) {
+                     return NextResponse.json(
+                         { error: `Debe seleccionar al menos una opción en "${finalKey}".` },
+                         { status: 400 }
+                     )
+                 }
+                 if (items.length > 0) {
+                     patientData[finalKey] = serializeRequestedDocuments(items)
+                     if (isHcDocs) {
+                         const existingItems = Array.isArray(patientData[REQUESTED_DOCUMENTS_JSON_KEY])
+                             ? patientData[REQUESTED_DOCUMENTS_JSON_KEY]
+                             : []
+                         patientData[REQUESTED_DOCUMENTS_JSON_KEY] = [
+                             ...existingItems,
+                             ...items.filter(it => !existingItems.some((ex: any) => ex.id === it.id)),
+                         ]
+                     }
+                 }
+                 continue
+             }
 
              if (value instanceof File) {
                  if (value.size > 0) {

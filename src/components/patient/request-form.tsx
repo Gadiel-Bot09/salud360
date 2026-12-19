@@ -5,8 +5,9 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { useToast } from '@/hooks/use-toast'
-import { Loader2, UploadCloud, ShieldCheck, ChevronDown, Building2, FileText, X, CheckCircle2, UserCheck } from 'lucide-react'
+import { Loader2, UploadCloud, ShieldCheck, ChevronDown, Building2, FileText, X, CheckCircle2, UserCheck, Check } from 'lucide-react'
 import type { FormField, FormTemplate } from '@/lib/form-template'
+import { REQUESTED_DOCUMENTS_FIELD_ID, isRequestedDocumentsLabelKey } from '@/lib/requested-documents'
 import { SignaturePad } from '@/components/patient/signature-pad'
 import Link from 'next/link'
 
@@ -154,6 +155,200 @@ function SimpleFileZone({
   )
 }
 
+// ─── Multi-Select Document Checklist Field ───────────────────────────────────
+
+function CheckboxGroupField({
+  field,
+  inputName,
+  brandColors,
+}: {
+  field: FormField
+  inputName: string
+  brandColors: BrandColors
+}) {
+  const options = (field.options || []).map(o => o.trim()).filter(Boolean)
+  const [selected, setSelected] = useState<string[]>([])
+  const [otherChecked, setOtherChecked] = useState(false)
+  const [otherText, setOtherText] = useState('')
+
+  const toggleOption = (opt: string) => {
+    setSelected(prev => (prev.includes(opt) ? prev.filter(x => x !== opt) : [...prev, opt]))
+  }
+
+  const selectAll = () => setSelected([...options])
+  const clearAll = () => {
+    setSelected([])
+    setOtherChecked(false)
+    setOtherText('')
+  }
+
+  const finalSelected: string[] = [
+    ...selected,
+    ...(otherChecked && otherText.trim() ? [`Otro: ${otherText.trim()}`] : []),
+  ]
+
+  const isHcDocsField =
+    field.id === REQUESTED_DOCUMENTS_FIELD_ID ||
+    isRequestedDocumentsLabelKey(field.label) ||
+    field.type === 'checkbox_group'
+
+  return (
+    <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+      <input type="hidden" name={`checkboxgroup__${inputName}`} value={JSON.stringify(finalSelected)} />
+      <input type="hidden" name={`checkboxgroup_req__${inputName}`} value={field.required ? '1' : '0'} />
+      <input type="hidden" name={`is_hc_docs__${inputName}`} value={isHcDocsField ? '1' : '0'} />
+
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-xs text-slate-500">
+          {field.placeholder || 'Marque uno o varios documentos que desea solicitar:'}
+        </p>
+        <div className="flex items-center gap-2">
+          {finalSelected.length > 0 && (
+            <span
+              className="text-[11px] font-bold px-2.5 py-0.5 rounded-full border"
+              style={{
+                background: `${brandColors.primary}15`,
+                borderColor: `${brandColors.primary}35`,
+                color: brandColors.primary,
+              }}
+            >
+              {finalSelected.length} seleccionado{finalSelected.length !== 1 ? 's' : ''}
+            </span>
+          )}
+          {options.length >= 3 && (
+            <div className="flex items-center gap-1.5 text-[11px]">
+              {selected.length < options.length && (
+                <button
+                  type="button"
+                  onClick={selectAll}
+                  className="font-semibold hover:underline"
+                  style={{ color: brandColors.primary }}
+                >
+                  Seleccionar todos
+                </button>
+              )}
+              {(selected.length > 0 || otherChecked) && (
+                <>
+                  {selected.length < options.length && <span className="text-slate-300">·</span>}
+                  <button
+                    type="button"
+                    onClick={clearAll}
+                    className="text-slate-400 hover:text-slate-600 font-medium hover:underline"
+                  >
+                    Limpiar
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        {options.map((opt) => {
+          const isChecked = selected.includes(opt)
+          return (
+            <button
+              key={opt}
+              type="button"
+              role="checkbox"
+              aria-checked={isChecked}
+              onClick={() => toggleOption(opt)}
+              className="flex items-center gap-2.5 text-left rounded-xl border px-3.5 py-2.5 text-sm transition-all"
+              style={
+                isChecked
+                  ? {
+                      borderColor: brandColors.primary,
+                      background: `${brandColors.primary}10`,
+                      boxShadow: `0 0 0 1px ${brandColors.primary}25`,
+                    }
+                  : {
+                      borderColor: '#e2e8f0',
+                      background: '#ffffff',
+                    }
+              }
+            >
+              <span
+                className="w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition-colors"
+                style={
+                  isChecked
+                    ? { background: brandColors.primary, borderColor: brandColors.primary }
+                    : { background: '#ffffff', borderColor: '#cbd5e1' }
+                }
+              >
+                {isChecked && <Check className="w-3.5 h-3.5 text-white stroke-[3]" />}
+              </span>
+              <span className={`leading-snug ${isChecked ? 'font-semibold text-slate-900' : 'font-medium text-slate-700'}`}>
+                {opt}
+              </span>
+            </button>
+          )
+        })}
+
+        {field.allowOtherOption && (
+          <button
+            type="button"
+            role="checkbox"
+            aria-checked={otherChecked}
+            onClick={() => {
+              setOtherChecked(prev => {
+                if (prev) setOtherText('')
+                return !prev
+              })
+            }}
+            className="flex items-center gap-2.5 text-left rounded-xl border border-dashed px-3.5 py-2.5 text-sm transition-all"
+            style={
+              otherChecked
+                ? {
+                    borderColor: brandColors.primary,
+                    background: `${brandColors.primary}10`,
+                  }
+                : {
+                    borderColor: '#cbd5e1',
+                    background: '#ffffff',
+                  }
+            }
+          >
+            <span
+              className="w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition-colors"
+              style={
+                otherChecked
+                  ? { background: brandColors.primary, borderColor: brandColors.primary }
+                  : { background: '#ffffff', borderColor: '#cbd5e1' }
+              }
+            >
+              {otherChecked && <Check className="w-3.5 h-3.5 text-white stroke-[3]" />}
+            </span>
+            <span className={`leading-snug ${otherChecked ? 'font-semibold text-slate-900' : 'font-medium text-slate-600'}`}>
+              Otro documento (especificar)
+            </span>
+          </button>
+        )}
+      </div>
+
+      {field.allowOtherOption && otherChecked && (
+        <div className="pt-1 animate-in fade-in slide-in-from-top-1 duration-200">
+          <Input
+            type="text"
+            required
+            value={otherText}
+            onChange={(e) => setOtherText(e.target.value)}
+            placeholder="Escriba el nombre del documento adicional que solicita (ej: Hoja de anestesia, Patología...)"
+            className="h-10 bg-white"
+            style={{ '--tw-ring-color': brandColors.primary } as React.CSSProperties}
+          />
+        </div>
+      )}
+
+      {field.required && finalSelected.length === 0 && (
+        <p className="text-[11px] text-slate-400">
+          * Seleccione al menos una opción para poder radicar su solicitud.
+        </p>
+      )}
+    </div>
+  )
+}
+
 // ─── Field Renderer ────────────────────────────────────────────────────────────
 // prefillValue: value to pre-populate this field (from patient lookup)
 // onDocNumberChange: callback when document number changes (to trigger lookup)
@@ -177,7 +372,12 @@ function FieldRenderer({
     ? (field.conditionalOptions?.find((o) => o.value === selectedOption)?.fields ?? [])
     : []
 
-  const isWide = field.type === 'file' || field.type === 'textarea' || field.type === 'signature' || Boolean(field.hasConditionalOptions)
+  const isWide =
+    field.type === 'file' ||
+    field.type === 'textarea' ||
+    field.type === 'signature' ||
+    field.type === 'checkbox_group' ||
+    Boolean(field.hasConditionalOptions)
 
   const fileLabels = field.type === 'file' && field.options && field.options.length > 0
     ? field.options.filter(Boolean)
@@ -321,6 +521,10 @@ function FieldRenderer({
 
         {field.type === 'signature' && (
           <SignaturePad name={inputName} required={field.required} brandColors={brandColors} />
+        )}
+
+        {field.type === 'checkbox_group' && (
+          <CheckboxGroupField field={field} inputName={inputName} brandColors={brandColors} />
         )}
 
         {/* Simple select — controlled so prefill works */}
@@ -679,6 +883,30 @@ export function RequestForm({
     const formData = new FormData(e.currentTarget)
     formData.append('institutionId', institutionId)
     formData.append('canal', canal)
+
+    // Validar campos obligatorios de selección múltiple (checkbox_group) antes de subir archivos
+    for (const [k, v] of Array.from(formData.entries())) {
+      if (k.startsWith('checkboxgroup_req__') && v === '1') {
+        const baseKey = k.replace('checkboxgroup_req__', '')
+        const rawJson = (formData.get(`checkboxgroup__${baseKey}`) as string) || '[]'
+        let parsed: string[] = []
+        try {
+          const arr = JSON.parse(rawJson)
+          if (Array.isArray(arr)) parsed = arr.filter(Boolean)
+        } catch { /* fallback empty */ }
+        if (parsed.length === 0) {
+          const fieldLabel = (formData.get(`label__${baseKey}`) as string) || 'Documentos Clínicos Solicitados'
+          toast({
+            title: 'Selección Requerida',
+            description: `Por favor seleccione al menos una opción en «${fieldLabel}».`,
+            variant: 'destructive',
+          })
+          setSubmitting(false)
+          setUploadStatus(null)
+          return
+        }
+      }
+    }
 
     try {
       // 1. Extract all attached files from formData to upload directly to MinIO

@@ -19,6 +19,7 @@ import { formatCO } from '@/lib/utils'
 import { differenceInDays, startOfDay } from 'date-fns'
 import Link from 'next/link'
 import { ExportButtons } from './export-buttons'
+import { extractRequestedDocuments } from '@/lib/requested-documents'
 
 const PAGE_SIZE = 30
 const VALID_FILTERS = ['received', 'delayed', 'processing', 'partial_delivery', 'responded', 'closed', 'escalated', 'all'] as const
@@ -72,17 +73,22 @@ export function RequestsTable({
         setPage(1)
     }, [search, statusFilter])
 
-    // Helper de búsqueda reutilizable (paciente, radicado, documento, tipo y servicio)
+    // Helper de búsqueda reutilizable (paciente, radicado, documento, tipo, servicio y documentos clínicos solicitados)
     const matchesQuery = (req: any, q: string) => {
         if (!q) return true
         const patientName = req.patient_data_json?.fullName || req.patient_data_json?.['Nombre Completo'] || ''
         const servicio = req.patient_data_json?.['Tipo de Solicitud'] || ''
+        const reqDocsText = extractRequestedDocuments(req.patient_data_json)
+            .map(d => d.label)
+            .join(' ')
+            .toLowerCase()
         return (
             req.radicado?.toLowerCase().includes(q) ||
             patientName.toLowerCase().includes(q) ||
             req.patient_document_number?.toLowerCase().includes(q) ||
             req.type?.toLowerCase().includes(q) ||
-            servicio.toLowerCase().includes(q)
+            servicio.toLowerCase().includes(q) ||
+            reqDocsText.includes(q)
         )
     }
 
@@ -355,9 +361,37 @@ export function RequestsTable({
                                             <div className="text-xs text-slate-500 mt-0.5">{req.patient_document_type} {req.patient_document_number}</div>
                                         </TableCell>
                                         <TableCell>
-                                            <div className="flex items-center space-x-2">
-                                                <FileText className="h-4 w-4 text-slate-400" />
-                                                <span>{req.type}</span>
+                                            <div className="space-y-1.5">
+                                                <div className="flex items-center space-x-2">
+                                                    <FileText className="h-4 w-4 text-slate-400 shrink-0" />
+                                                    <span className="leading-snug">{req.type}</span>
+                                                </div>
+                                                {(() => {
+                                                    const reqDocs = extractRequestedDocuments(req.patient_data_json)
+                                                    if (reqDocs.length === 0) return null
+                                                    const visible = reqDocs.slice(0, 2)
+                                                    const remaining = reqDocs.length - visible.length
+                                                    return (
+                                                        <div
+                                                            className="flex flex-wrap gap-1 max-w-[230px]"
+                                                            title={reqDocs.map(d => d.label).join(' · ')}
+                                                        >
+                                                            {visible.map(d => (
+                                                                <span
+                                                                    key={d.id}
+                                                                    className="inline-block text-[10px] font-semibold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 truncate max-w-[140px]"
+                                                                >
+                                                                    {d.label}
+                                                                </span>
+                                                            ))}
+                                                            {remaining > 0 && (
+                                                                <span className="inline-block text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">
+                                                                    +{remaining} más
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                    )
+                                                })()}
                                             </div>
                                         </TableCell>
                                         <TableCell>

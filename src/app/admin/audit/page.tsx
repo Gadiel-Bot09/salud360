@@ -6,6 +6,7 @@ import { ModuleDisabledState } from '@/components/admin/module-disabled-state'
 import { AuditQueueTable, type AuditQueueRow } from '@/components/admin/audit-queue-table'
 import type { AuditorCandidate } from '@/components/admin/clinical-audit-panel'
 import { normalizeAuditStatus, filterEligibleAuditors, isClinicalHistoryAuditTarget } from '@/lib/clinical-audit'
+import { extractRequestedDocuments } from '@/lib/requested-documents'
 import { ClipboardCheck, Building2 } from 'lucide-react'
 
 export const dynamic = 'force-dynamic'
@@ -149,6 +150,7 @@ export default async function ClinicalAuditQueuePage({
       patientName: pJson.fullName || pJson['Nombre Completo'] || 'Sin nombre',
       patientDocument: r.patient_document_number || '—',
       applicantType: pJson['Tipo de Solicitante'] || null,
+      requestedDocuments: extractRequestedDocuments(pJson),
       auditStatus: normalizeAuditStatus(r.audit_status),
       assignedAuditorId: r.assigned_auditor_id || null,
       assignedAuditorName: r.assigned_auditor_id ? (userNameMap.get(r.assigned_auditor_id) || 'Auditor') : null,

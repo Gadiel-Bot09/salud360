@@ -13,6 +13,7 @@ import {
   type AuditStatus,
 } from '@/lib/clinical-audit'
 import { assignRequestToAuditor } from '@/app/admin/requests/audit-actions'
+import type { RequestedDocumentItem } from '@/lib/requested-documents'
 import type { AuditorCandidate } from '@/components/admin/clinical-audit-panel'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -47,6 +48,7 @@ export interface AuditQueueRow {
   patientName: string
   patientDocument: string
   applicantType: string | null
+  requestedDocuments?: RequestedDocumentItem[]
   auditStatus: AuditStatus
   assignedAuditorId: string | null
   assignedAuditorName: string | null
@@ -175,7 +177,8 @@ export function AuditQueueTable({
         r.patientDocument.toLowerCase().includes(q) ||
         (r.applicantType || '').toLowerCase().includes(q) ||
         (r.assignedAuditorName || '').toLowerCase().includes(q) ||
-        (r.pendingDocumentsNotes || '').toLowerCase().includes(q)
+        (r.pendingDocumentsNotes || '').toLowerCase().includes(q) ||
+        (r.requestedDocuments || []).some(d => d.label.toLowerCase().includes(q))
       )
     })
 
@@ -321,6 +324,26 @@ export function AuditQueueTable({
                         <span className="inline-block mt-1 text-[10px] font-bold px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-200">
                           {r.applicantType}
                         </span>
+                      )}
+                      {r.requestedDocuments && r.requestedDocuments.length > 0 && (
+                        <div
+                          className="flex flex-wrap gap-1 mt-1.5 max-w-[230px]"
+                          title={r.requestedDocuments.map(d => d.label).join(' · ')}
+                        >
+                          {r.requestedDocuments.slice(0, 3).map(d => (
+                            <span
+                              key={d.id}
+                              className="inline-block text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 truncate max-w-[130px]"
+                            >
+                              {d.label}
+                            </span>
+                          ))}
+                          {r.requestedDocuments.length > 3 && (
+                            <span className="inline-block text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
+                              +{r.requestedDocuments.length - 3}
+                            </span>
+                          )}
+                        </div>
                       )}
                     </TableCell>
 

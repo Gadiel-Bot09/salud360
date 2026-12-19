@@ -136,6 +136,7 @@ async function DataLoader({ activeInstitutionId, supabase }: { activeInstitution
                             {f.type === 'number' && '🔢'}
                             {f.type === 'date' && '📅'}
                             {f.type === 'select' && '🔽'}
+                            {f.type === 'checkbox_group' && '☑️'}
                             {f.type === 'file' && '📎'}
                             {f.type === 'textarea' && '📝'}
                             {f.type === 'signature' && '✍️'}

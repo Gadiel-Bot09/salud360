@@ -11,13 +11,20 @@ import { useToast } from '@/hooks/use-toast'
 import {
   Trash2, Plus, ArrowUp, ArrowDown, Save, Loader2,
   ChevronDown, ChevronRight, GitBranch, X, Eye, EyeOff,
-  Shield, Layers, ClipboardList, UploadCloud, Sparkles
+  Shield, Layers, ClipboardList, UploadCloud, Sparkles, CheckSquare
 } from 'lucide-react'
 
 // Import types and utilities from the shared neutral module (NO 'use client')
 // Server files MUST import directly from '@/lib/form-template' — NOT from here.
 import type { FormFieldType, SystemRole, SubField, FormField, RequestType, FormTemplate } from '@/lib/form-template'
-import { DEFAULT_TEMPLATE, CLINICAL_HISTORY_TEMPLATE, mergeClinicalHistoryIntoTemplate, parseTemplate } from '@/lib/form-template'
+import {
+  DEFAULT_TEMPLATE,
+  CLINICAL_HISTORY_TEMPLATE,
+  mergeClinicalHistoryIntoTemplate,
+  addRequestedDocumentsToTemplate,
+  templateHasRequestedDocumentsChecklist,
+  parseTemplate,
+} from '@/lib/form-template'
 
 // Re-export for convenience of client-side consumers
 export type { FormFieldType, SystemRole, SubField, ConditionalOption, FormField, RequestType, FormTemplate } from '@/lib/form-template'
@@ -31,6 +38,7 @@ const FIELD_TYPE_LABELS: Record<FormFieldType, string> = {
   number: 'Número',
   date: 'Fecha',
   select: 'Lista Desplegable',
+  checkbox_group: 'Selección Múltiple (Checklist)',
   file: 'Archivo',
   textarea: 'Texto Largo',
   signature: 'Firma Digital',
@@ -44,7 +52,7 @@ const SYSTEM_ROLE_LABELS: Record<SystemRole, string> = {
   phone: 'Teléfono',
 }
 
-const SUB_FIELD_TYPES: Array<{ value: Exclude<FormFieldType, 'select'>; label: string }> = [
+const SUB_FIELD_TYPES: Array<{ value: Exclude<FormFieldType, 'select' | 'checkbox_group'>; label: string }> = [
   { value: 'text', label: 'Texto Corto' },
   { value: 'textarea', label: 'Texto Largo' },
   { value: 'number', label: 'Número' },
@@ -118,6 +126,13 @@ function FieldCard({
     opts[i] = v; onUpdate({ options: opts })
   }
   const removeOption = (i: number) => onUpdate({ options: (field.options || []).filter((_, j) => j !== i) })
+  const moveOption = (i: number, dir: -1 | 1) => {
+    const opts = [...(field.options || [])]
+    const j = i + dir
+    if (j < 0 || j >= opts.length) return
+    ;[opts[i], opts[j]] = [opts[j], opts[i]]
+    onUpdate({ options: opts })
+  }
 
   const addConditionalOption = () => {
     const opts = [...(field.conditionalOptions || []), { value: '', fields: [] }]
@@ -153,6 +168,11 @@ function FieldCard({
           {expanded ? <ChevronDown className="h-4 w-4 text-slate-400 shrink-0" /> : <ChevronRight className="h-4 w-4 text-slate-400 shrink-0" />}
           <span className="text-sm font-semibold text-slate-700 truncate">{field.label || <span className="text-slate-400 italic">Sin etiqueta</span>}</span>
           <span className="text-[10px] bg-slate-100 text-slate-500 rounded-full px-2 py-0.5 shrink-0">{FIELD_TYPE_LABELS[field.type]}</span>
+          {field.type === 'checkbox_group' && (
+            <span className="text-[10px] bg-teal-50 text-teal-700 border border-teal-200 rounded-full px-2 py-0.5 shrink-0 font-semibold">
+              {(field.options || []).filter(Boolean).length} opciones
+            </span>
+          )}
           {field.required && <span className="text-[10px] text-red-500 font-bold">*</span>}
           {isSystem && (
             <span className="inline-flex items-center gap-1 text-[10px] bg-indigo-100 text-indigo-700 rounded-full px-2 py-0.5 border border-indigo-200 shrink-0">
@@ -179,7 +199,22 @@ function FieldCard({
             {/* Type — locked for system fields */}
             <div className="space-y-1">
               <Label className="text-xs text-slate-500">Tipo de campo {isSystem && <span className="text-indigo-500">(bloqueado)</span>}</Label>
-              <select disabled={isSystem} value={field.type} onChange={(e) => onUpdate({ type: e.target.value as FormFieldType, options: undefined, hasConditionalOptions: false, conditionalOptions: undefined })}
+              <select
+                disabled={isSystem}
+                value={field.type}
+                onChange={(e) => {
+                  const nextType = e.target.value as FormFieldType
+                  const keepOpts = (nextType === 'select' || nextType === 'checkbox_group')
+                    ? (field.options && field.options.length > 0 ? field.options : [''])
+                    : undefined
+                  onUpdate({
+                    type: nextType,
+                    options: keepOpts,
+                    hasConditionalOptions: false,
+                    conditionalOptions: undefined,
+                    allowOtherOption: nextType === 'checkbox_group' ? Boolean(field.allowOtherOption) : undefined,
+                  })
+                }}
                 className="flex h-9 w-full rounded-md border border-slate-200 bg-white px-3 text-sm focus:outline-none focus:ring-2 focus:ring-teal-700 disabled:bg-slate-50 disabled:text-slate-400">
                 {Object.entries(FIELD_TYPE_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
               </select>
@@ -204,23 +239,81 @@ function FieldCard({
             </div>
           )}
 
-          {/* Simple options for simple select OR file tags */}
-          {((field.type === 'select' && !field.hasConditionalOptions) || field.type === 'file') && (
+          {/* Allow "Otro (especificar)" option for checkbox_group */}
+          {field.type === 'checkbox_group' && (
+            <div className="flex items-center gap-2 pt-1 pb-1 bg-teal-50/60 border border-teal-100 rounded-lg px-3 py-2">
+              <Checkbox
+                checked={Boolean(field.allowOtherOption)}
+                onCheckedChange={(v) => onUpdate({ allowOtherOption: !!v })}
+                id={`chk-other-${field.id}`}
+              />
+              <label htmlFor={`chk-other-${field.id}`} className="text-xs font-medium text-teal-900 cursor-pointer">
+                Permitir opción adicional <strong>«Otro documento (especificar)»</strong> para que el paciente escriba un documento no listado
+              </label>
+            </div>
+          )}
+
+          {/* Simple options for simple select, checkbox_group OR file tags */}
+          {((field.type === 'select' && !field.hasConditionalOptions) || field.type === 'checkbox_group' || field.type === 'file') && (
             <div className="space-y-2">
               <Label className="text-xs text-slate-500 uppercase tracking-wider">
-                {field.type === 'file' ? 'Etiquetas de documento (opcional)' : 'Opciones de la lista'}
+                {field.type === 'file'
+                  ? 'Etiquetas de documento (opcional)'
+                  : field.type === 'checkbox_group'
+                  ? 'Opciones seleccionables (el paciente podrá marcar una o varias)'
+                  : 'Opciones de la lista'}
               </Label>
               {(field.options || []).map((opt, i) => (
-                <div key={i} className="flex gap-2">
-                  <Input value={opt} onChange={(e) => updateOption(i, e.target.value)} className="h-8 text-sm flex-1" placeholder={field.type === 'file' ? `Ej: Historia Clínica` : `Opción ${i + 1}`} />
-                  <button onClick={() => removeOption(i)} className="text-slate-300 hover:text-red-500"><X className="h-4 w-4" /></button>
+                <div key={i} className="flex gap-1.5 items-center">
+                  <Input
+                    value={opt}
+                    onChange={(e) => updateOption(i, e.target.value)}
+                    className="h-8 text-sm flex-1"
+                    placeholder={
+                      field.type === 'file'
+                        ? 'Ej: Historia Clínica'
+                        : field.type === 'checkbox_group'
+                        ? `Ej: Historia Clínica, Epicrisis, FURIPS...`
+                        : `Opción ${i + 1}`
+                    }
+                  />
+                  {field.type === 'checkbox_group' && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={i === 0}
+                        onClick={() => moveOption(i, -1)}
+                        title="Subir opción"
+                        className="p-1 text-slate-300 hover:text-slate-600 disabled:opacity-30"
+                      >
+                        <ArrowUp className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={i === (field.options || []).length - 1}
+                        onClick={() => moveOption(i, 1)}
+                        title="Bajar opción"
+                        className="p-1 text-slate-300 hover:text-slate-600 disabled:opacity-30"
+                      >
+                        <ArrowDown className="h-3.5 w-3.5" />
+                      </button>
+                    </>
+                  )}
+                  <button type="button" onClick={() => removeOption(i)} title="Retirar opción" className="p-1 text-slate-300 hover:text-red-500">
+                    <X className="h-4 w-4" />
+                  </button>
                 </div>
               ))}
               <div className="flex gap-2 flex-wrap">
                 <Button type="button" variant="outline" size="sm" onClick={addOption} className="text-xs h-8">
-                  <Plus className="h-3 w-3 mr-1" /> {field.type === 'file' ? 'Agregar etiqueta' : 'Agregar opción'}
+                  <Plus className="h-3 w-3 mr-1" />
+                  {field.type === 'file'
+                    ? 'Agregar etiqueta'
+                    : field.type === 'checkbox_group'
+                    ? 'Agregar documento / opción'
+                    : 'Agregar opción'}
                 </Button>
-                {allowConditional && field.type !== 'file' && (
+                {allowConditional && field.type === 'select' && (
                   <Button type="button" variant="outline" size="sm" onClick={() => onUpdate({ hasConditionalOptions: true, options: undefined })} className="text-xs h-8 border-violet-200 text-violet-700 hover:bg-violet-50">
                     <GitBranch className="h-3 w-3 mr-1" /> Convertir a opciones con subcampos
                   </Button>
@@ -391,8 +484,19 @@ function RequestTypeCard({
 
 function PreviewFieldInteractive({ field }: { field: FormField }) {
   const [selectedOption, setSelectedOption] = useState('')
+  const [checkedItems, setCheckedItems] = useState<string[]>([])
+  const [otherChecked, setOtherChecked] = useState(false)
   const base = 'w-full border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-600 bg-white focus:outline-none focus:ring-2 focus:ring-teal-600'
-  const isWide = field.type === 'file' || field.type === 'textarea' || field.type === 'signature' || Boolean(field.hasConditionalOptions)
+  const isWide =
+    field.type === 'file' ||
+    field.type === 'textarea' ||
+    field.type === 'signature' ||
+    field.type === 'checkbox_group' ||
+    Boolean(field.hasConditionalOptions)
+
+  const toggleChecked = (opt: string) => {
+    setCheckedItems(prev => (prev.includes(opt) ? prev.filter(x => x !== opt) : [...prev, opt]))
+  }
 
   const activeSubFields = field.hasConditionalOptions
     ? (field.conditionalOptions?.find((o) => o.value === selectedOption)?.fields ?? [])
@@ -401,13 +505,60 @@ function PreviewFieldInteractive({ field }: { field: FormField }) {
   return (
     <>
       <div className={`space-y-1 ${isWide ? 'col-span-2' : ''}`}>
-        <label className="text-xs font-semibold text-slate-600">
-          {field.label || <span className="text-slate-400 italic">Campo sin etiqueta</span>}
-          {field.required && <span className="text-red-500 ml-1">*</span>}
+        <label className="text-xs font-semibold text-slate-600 flex items-center justify-between gap-2">
+          <span>
+            {field.label || <span className="text-slate-400 italic">Campo sin etiqueta</span>}
+            {field.required && <span className="text-red-500 ml-1">*</span>}
+          </span>
+          {field.type === 'checkbox_group' && (checkedItems.length > 0 || otherChecked) && (
+            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-teal-100 text-teal-800">
+              {checkedItems.length + (otherChecked ? 1 : 0)} sel.
+            </span>
+          )}
         </label>
         
         {field.type === 'textarea' ? (
           <textarea name={field.systemRole || field.id} rows={3} placeholder={field.placeholder} className={`${base} resize-none`} readOnly />
+        ) : field.type === 'checkbox_group' ? (
+          <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 space-y-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+              {(field.options || []).filter(Boolean).map((opt, i) => {
+                const isOn = checkedItems.includes(opt)
+                return (
+                  <button
+                    key={i}
+                    type="button"
+                    onClick={() => toggleChecked(opt)}
+                    className={`flex items-center gap-2 text-left text-xs rounded-md border px-2.5 py-1.5 transition-colors ${
+                      isOn ? 'bg-teal-50 border-teal-500 text-teal-900 font-semibold' : 'bg-white border-slate-200 text-slate-600 hover:border-slate-300'
+                    }`}
+                  >
+                    <span className={`w-3.5 h-3.5 rounded border flex items-center justify-center shrink-0 text-[9px] ${isOn ? 'bg-teal-600 border-teal-600 text-white' : 'border-slate-300 bg-white'}`}>
+                      {isOn ? '✓' : ''}
+                    </span>
+                    <span className="truncate">{opt}</span>
+                  </button>
+                )
+              })}
+              {field.allowOtherOption && (
+                <button
+                  type="button"
+                  onClick={() => setOtherChecked(v => !v)}
+                  className={`flex items-center gap-2 text-left text-xs rounded-md border px-2.5 py-1.5 transition-colors ${
+                    otherChecked ? 'bg-teal-50 border-teal-500 text-teal-900 font-semibold' : 'bg-white border-dashed border-slate-300 text-slate-500'
+                  }`}
+                >
+                  <span className={`w-3.5 h-3.5 rounded border flex items-center justify-center shrink-0 text-[9px] ${otherChecked ? 'bg-teal-600 border-teal-600 text-white' : 'border-slate-300 bg-white'}`}>
+                    {otherChecked ? '✓' : ''}
+                  </span>
+                  <span>Otro documento...</span>
+                </button>
+              )}
+            </div>
+            {field.allowOtherOption && otherChecked && (
+              <input type="text" placeholder="Especifique cuál documento..." className={`${base} h-8 text-xs py-1`} readOnly />
+            )}
+          </div>
         ) : field.type === 'select' && !field.hasConditionalOptions ? (
           <select name={field.systemRole || field.id} className={base} defaultValue="">
             <option value="" disabled>{field.placeholder || 'Seleccione...'}</option>
@@ -647,6 +798,40 @@ export function FormBuilder({
     }
   }
 
+  const hasRequestedDocsChecklist = templateHasRequestedDocumentsChecklist(template)
+
+  const handleAddRequestedDocsChecklist = async () => {
+    const { template: nextTemplate, added } = addRequestedDocumentsToTemplate(template, {
+      targetMode: enableAppointments ? 'hc_request_type' : 'main_fields',
+    })
+    if (!added) {
+      toast({
+        title: 'Selector de documentos ya activo',
+        description: 'Tu formulario ya incluye un campo de selección múltiple de documentos clínicos. Puedes editar, agregar o retirar sus opciones abajo.',
+      })
+      return
+    }
+    setTemplate(nextTemplate)
+    setActiveTab(enableAppointments ? 'types' : 'fields')
+    setLoadingPreset(true)
+    const result = await onSave(nextTemplate, templateName, institutionId)
+    setLoadingPreset(false)
+    if (result.success) {
+      toast({
+        title: '✅ Selector de Documentos Clínicos activado',
+        description: 'Los pacientes ya pueden marcar los documentos deseados (Historia Clínica, Epicrisis, FURIPS, Evolución, etc.). Puedes editar o retirar opciones cuando quieras.',
+        className: 'bg-green-50 border-green-200',
+      })
+      router.refresh()
+    } else {
+      toast({
+        title: 'Campo agregado en el editor',
+        description: result.error || 'Presiona «Publicar Cambios» para guardarlo.',
+        variant: 'destructive',
+      })
+    }
+  }
+
   const handleLoadAndPublishHcPreset = async () => {
     const cloned: FormTemplate = JSON.parse(JSON.stringify(CLINICAL_HISTORY_TEMPLATE))
     const presetName = 'Solicitud de Historia Clínica'
@@ -712,49 +897,73 @@ export function FormBuilder({
                 : 'Carga en 1 clic la estructura condicional oficial (Titular, Tercero Autorizado, Paciente Fallecido y Menor de Edad) con sus anexos y firma digital.'}
             </p>
           </div>
-          {enableAppointments ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={loadingPreset || loading}
-              onClick={handleMergeHcIntoCurrentForm}
-              className="shrink-0 border-purple-300 bg-white text-purple-800 hover:bg-purple-50 font-semibold gap-1.5"
-            >
-              {loadingPreset ? (
-                <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  Agregando y publicando...
-                </>
-              ) : (
-                <>
-                  <Plus className="w-3.5 h-3.5" />
-                  Activar / Actualizar Historia Clínica (sin borrar citas)
-                </>
-              )}
-            </Button>
-          ) : (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={loadingPreset || loading}
-              onClick={handleLoadAndPublishHcPreset}
-              className="shrink-0 border-purple-300 bg-white text-purple-800 hover:bg-purple-50 font-semibold gap-1.5"
-            >
-              {loadingPreset ? (
-                <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  Cargando y publicando...
-                </>
-              ) : (
-                <>
-                  <Sparkles className="w-3.5 h-3.5" />
-                  Cargar y Publicar Plantilla HC
-                </>
-              )}
-            </Button>
-          )}
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {!hasRequestedDocsChecklist && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={loadingPreset || loading}
+                onClick={handleAddRequestedDocsChecklist}
+                className="shrink-0 border-teal-300 bg-teal-50/80 text-teal-800 hover:bg-teal-100 font-semibold gap-1.5"
+              >
+                {loadingPreset ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    Activando...
+                  </>
+                ) : (
+                  <>
+                    <CheckSquare className="w-3.5 h-3.5" />
+                    + Selector de Documentos HC
+                  </>
+                )}
+              </Button>
+            )}
+            {enableAppointments ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={loadingPreset || loading}
+                onClick={handleMergeHcIntoCurrentForm}
+                className="shrink-0 border-purple-300 bg-white text-purple-800 hover:bg-purple-50 font-semibold gap-1.5"
+              >
+                {loadingPreset ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    Agregando y publicando...
+                  </>
+                ) : (
+                  <>
+                    <Plus className="w-3.5 h-3.5" />
+                    Activar / Actualizar Historia Clínica (sin borrar citas)
+                  </>
+                )}
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={loadingPreset || loading}
+                onClick={handleLoadAndPublishHcPreset}
+                className="shrink-0 border-purple-300 bg-white text-purple-800 hover:bg-purple-50 font-semibold gap-1.5"
+              >
+                {loadingPreset ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    Cargando y publicando...
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-3.5 h-3.5" />
+                    Cargar y Publicar Plantilla HC
+                  </>
+                )}
+              </Button>
+            )}
+          </div>
         </div>
       )}
 

@@ -24,6 +24,7 @@ import {
   MessageCircle,
   ExternalLink,
   Flame,
+  ClipboardList,
 } from 'lucide-react'
 import Link from 'next/link'
 import { headers } from 'next/headers'
@@ -53,6 +54,7 @@ import {
   type DeliveryLinkRecord,
 } from '@/lib/clinical-audit'
 import { createSecureDeliveryLink, downloadMinioObjectBuffer } from '@/lib/delivery-links'
+import { extractRequestedDocuments, isRequestedDocumentsLabelKey } from '@/lib/requested-documents'
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -259,9 +261,13 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
   const privacyAccepted = json['privacy_policy'] === 'on' || json['privacy_policy'] === true
   const canal           = (request.canal === 'presencial' || json['canal'] === 'presencial') ? 'presencial' : 'online'
 
+  const requestedDocuments = extractRequestedDocuments(json)
+
   const otherDynamicFields = Object.entries(json).filter(([key, val]) => {
+    if (key.startsWith('_')) return false
     if (EXCLUDED_DYNAMIC_KEYS.has(key)) return false
-    return val !== null && val !== undefined && String(val).trim() !== ''
+    if (requestedDocuments.length > 0 && isRequestedDocumentsLabelKey(key)) return false
+    return val !== null && val !== undefined && typeof val !== 'object' && String(val).trim() !== ''
   })
 
   // SLA / waiting days calculation for open requests
@@ -786,6 +792,48 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
                         </div>
                       </div>
                     )}
+                  </div>
+                )}
+
+                {/* Requested Clinical Documents Checklist (Part 1 — ready for Part 2 per-item audit) */}
+                {requestedDocuments.length > 0 && (
+                  <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <div className="w-7 h-7 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                          <ClipboardList className="h-3.5 w-3.5" />
+                        </div>
+                        <div>
+                          <p className="text-xs font-bold uppercase tracking-wider text-indigo-900">
+                            Documentos Solicitados por el Paciente
+                          </p>
+                          <p className="text-[11px] text-indigo-700/80">
+                            Selección registrada desde el portal al momento de radicar
+                          </p>
+                        </div>
+                      </div>
+                      <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-indigo-100 text-indigo-800 border border-indigo-200">
+                        {requestedDocuments.length} documento{requestedDocuments.length !== 1 ? 's' : ''}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {requestedDocuments.map((doc) => (
+                        <div
+                          key={doc.id}
+                          className="flex items-center gap-2.5 rounded-lg bg-white border border-indigo-100 px-3 py-2 shadow-sm"
+                        >
+                          <CheckCircle2 className="h-4 w-4 text-indigo-600 shrink-0" />
+                          <span className="text-xs font-semibold text-slate-800 leading-snug flex-1">
+                            {doc.label}
+                          </span>
+                          {doc.isCustom && (
+                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 shrink-0">
+                              Otro
+                            </span>
+                          )}
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 )}
 

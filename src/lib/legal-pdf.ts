@@ -1,5 +1,6 @@
 import { jsPDF } from 'jspdf'
 import { nowCO } from '@/lib/utils'
+import { extractRequestedDocuments, serializeRequestedDocuments } from '@/lib/requested-documents'
 
 export interface LegalPdfContext {
   templateName: string
@@ -97,6 +98,7 @@ export function buildTemplateVariableMap(params: {
   }
 
   for (const [key, rawVal] of Object.entries(patientData || {})) {
+    if (key.startsWith('_')) continue
     if (rawVal === null || rawVal === undefined) continue
     const valStr = typeof rawVal === 'string' ? rawVal : String(rawVal)
     // No sobreescribir variables limpias con placeholders de firma
@@ -112,6 +114,14 @@ export function buildTemplateVariableMap(params: {
         vars[shortKey] = valStr
       }
     }
+  }
+
+  // Alias normalizado para plantillas legales que quieran listar los documentos solicitados
+  const requestedDocs = extractRequestedDocuments(patientData)
+  if (requestedDocs.length > 0) {
+    const serialized = serializeRequestedDocuments(requestedDocs)
+    if (!vars['documentos_solicitados']) vars['documentos_solicitados'] = serialized
+    if (!vars['Documentos Clínicos Solicitados']) vars['Documentos Clínicos Solicitados'] = serialized
   }
 
   return vars
