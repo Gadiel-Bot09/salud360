@@ -4,9 +4,11 @@ import { redirect } from 'next/navigation'
 import { getCurrentInstitutionModuleContext } from '@/lib/modules-server'
 import { ModuleDisabledState } from '@/components/admin/module-disabled-state'
 import { AuditQueueTable, type AuditQueueRow } from '@/components/admin/audit-queue-table'
+import { AuditAreasManager } from '@/components/admin/audit-areas-manager'
 import type { AuditorCandidate } from '@/components/admin/clinical-audit-panel'
 import { normalizeAuditStatus, filterEligibleAuditors, isClinicalHistoryAuditTarget } from '@/lib/clinical-audit'
-import { extractRequestedDocuments } from '@/lib/requested-documents'
+import { extractRequestedDocuments, getAuditConfirmedDocuments } from '@/lib/requested-documents'
+import { extractAuditAreaAssignment, resolveInstitutionAuditAreas } from '@/lib/audit-areas'
 import { ClipboardCheck, Building2 } from 'lucide-react'
 
 export const dynamic = 'force-dynamic'
@@ -54,6 +56,12 @@ export default async function ClinicalAuditQueuePage({
     perms.includes('audit.assign') ||
     perms.includes('requests.edit') ||
     perms.includes('documental.deliver')
+  const canDecide =
+    moduleCtx.isSuperAdmin ||
+    roleName === 'Admin Institución' ||
+    roleName === 'Auditor' ||
+    perms.includes('*') ||
+    perms.includes('audit.decide')
 
   const targetInstitutionId: string | null = moduleCtx.isGlobalSuperAdmin
     ? (searchParams?.inst || (institutionsList as any[])?.[0]?.id || null)
@@ -67,7 +75,7 @@ export default async function ClinicalAuditQueuePage({
     )
   }
 
-  const [reqResInitial, { data: instUsers }] = await Promise.all([
+  const [reqResInitial, { data: instUsers }, { data: targetInstSettingsRow }] = await Promise.all([
     admin
       .from('requests')
       .select(
@@ -82,7 +90,14 @@ export default async function ClinicalAuditQueuePage({
       .eq('institution_id', targetInstitutionId)
       .eq('active', true)
       .order('full_name'),
+    admin
+      .from('institutions')
+      .select('settings_json')
+      .eq('id', targetInstitutionId)
+      .single(),
   ])
+
+  const institutionAuditAreas = resolveInstitutionAuditAreas((targetInstSettingsRow as any)?.settings_json)
 
   let reqRows: any[] = (reqResInitial.data || []) as any[]
   let reqErr = reqResInitial.error
@@ -141,6 +156,8 @@ export default async function ClinicalAuditQueuePage({
     })
     .map(r => {
     const pJson = (r.patient_data_json || {}) as Record<string, any>
+    const areaAssignment = extractAuditAreaAssignment(pJson)
+    const confirmedDocs = getAuditConfirmedDocuments(extractRequestedDocuments(pJson))
     return {
       id: r.id,
       radicado: r.radicado,
@@ -150,7 +167,9 @@ export default async function ClinicalAuditQueuePage({
       patientName: pJson.fullName || pJson['Nombre Completo'] || 'Sin nombre',
       patientDocument: r.patient_document_number || '—',
       applicantType: pJson['Tipo de Solicitante'] || null,
-      requestedDocuments: extractRequestedDocuments(pJson),
+      requestedDocuments: confirmedDocs,
+      assignedAreaId: areaAssignment?.areaId || null,
+      assignedAreaName: areaAssignment?.areaName || null,
       auditStatus: normalizeAuditStatus(r.audit_status),
       assignedAuditorId: r.assigned_auditor_id || null,
       assignedAuditorName: r.assigned_auditor_id ? (userNameMap.get(r.assigned_auditor_id) || 'Auditor') : null,
@@ -176,35 +195,45 @@ export default async function ClinicalAuditQueuePage({
               Auditoría HC y Gestión Documental
             </h1>
             <p className="text-sm text-slate-500 mt-0.5">
-              Asignación a auditores, dictámenes totales/parciales, cola de entrega documental y alertas SLA (+{moduleCtx.moduleSettings.sla_alert_days} días).
+              Asignación por áreas clínicas, toma por auditores con registro histórico, dictámenes y alertas SLA (+{moduleCtx.moduleSettings.sla_alert_days} días).
             </p>
           </div>
         </div>
 
-        {moduleCtx.isGlobalSuperAdmin && (institutionsList as any[])?.length > 0 && (
-          <div className="bg-white p-2.5 border border-slate-200 rounded-xl shadow-sm space-y-1">
-            <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1">
-              <Building2 className="w-3 h-3 text-purple-600" /> Institución
-            </label>
-            <select
-              className="flex h-9 w-60 rounded-md border border-slate-300 bg-white px-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-purple-600"
-              defaultValue={targetInstitutionId}
-            >
-              {(institutionsList as any[]).map(i => (
-                <option key={i.id} value={i.id}>{i.name}</option>
-              ))}
-            </select>
-            <script
-              dangerouslySetInnerHTML={{
-                __html: `
-                  document.currentScript.previousElementSibling.addEventListener('change', function(e) {
-                    window.location.href = '/admin/audit?inst=' + e.target.value;
-                  });
-                `,
-              }}
+        <div className="flex items-center gap-3 flex-wrap">
+          {canAssign && (
+            <AuditAreasManager
+              institutionId={targetInstitutionId}
+              initialAreas={institutionAuditAreas}
+              auditors={auditors}
             />
-          </div>
-        )}
+          )}
+
+          {moduleCtx.isGlobalSuperAdmin && (institutionsList as any[])?.length > 0 && (
+            <div className="bg-white p-2.5 border border-slate-200 rounded-xl shadow-sm space-y-1">
+              <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1">
+                <Building2 className="w-3 h-3 text-purple-600" /> Institución
+              </label>
+              <select
+                className="flex h-9 w-60 rounded-md border border-slate-300 bg-white px-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-purple-600"
+                defaultValue={targetInstitutionId}
+              >
+                {(institutionsList as any[]).map(i => (
+                  <option key={i.id} value={i.id}>{i.name}</option>
+                ))}
+              </select>
+              <script
+                dangerouslySetInnerHTML={{
+                  __html: `
+                    document.currentScript.previousElementSibling.addEventListener('change', function(e) {
+                      window.location.href = '/admin/audit?inst=' + e.target.value;
+                    });
+                  `,
+                }}
+              />
+            </div>
+          )}
+        </div>
       </div>
 
       {migrationMissing ? (
@@ -232,8 +261,10 @@ export default async function ClinicalAuditQueuePage({
           <AuditQueueTable
             rows={rows}
             auditors={auditors}
+            auditAreas={institutionAuditAreas}
             currentUserId={user.id}
             canAssign={canAssign}
+            canDecide={canDecide}
             slaAlertDays={moduleCtx.moduleSettings.sla_alert_days}
           />
         </>

@@ -8,11 +8,19 @@ import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Input } from '@/components/ui/input'
 import {
+  assignRequestToAuditArea,
   assignRequestToAuditor,
+  claimAuditRequest,
   returnRequestToAuditor,
   submitAuditDecision,
   revokeDeliveryLink,
 } from '@/app/admin/requests/audit-actions'
+import { AuditAreasManager } from '@/components/admin/audit-areas-manager'
+import type { AuditArea, AuditAreaAssignment } from '@/lib/audit-areas'
+import {
+  getAuditConfirmedDocuments,
+  type RequestedDocumentItem,
+} from '@/lib/requested-documents'
 import {
   AUDIT_STATUS_META,
   DELIVERY_CHANNEL_META,
@@ -41,6 +49,10 @@ import {
   FileCheck2,
   RotateCcw,
   PackageCheck,
+  Building2,
+  Hand,
+  Plus,
+  ClipboardList,
 } from 'lucide-react'
 
 export interface AuditorCandidate {
@@ -53,10 +65,16 @@ export interface AuditorCandidate {
 
 interface Props {
   requestId: string
+  institutionId: string
+  currentUserId?: string | null
   requestStatus?: string
   auditStatus: AuditStatus
   assignedAuditorId: string | null
   assignedAuditorName: string | null
+  auditAreas?: AuditArea[]
+  areaAssignment?: AuditAreaAssignment | null
+  requestedDocuments?: RequestedDocumentItem[]
+  documentCatalogOptions?: string[]
   auditDecisionNotes: string | null
   auditAuthorizedScope: string | null
   auditAssignedAt: string | null
@@ -81,10 +99,16 @@ interface Props {
 
 export function ClinicalAuditPanel({
   requestId,
+  institutionId,
+  currentUserId = null,
   requestStatus = 'received',
   auditStatus,
   assignedAuditorId,
   assignedAuditorName,
+  auditAreas = [],
+  areaAssignment = null,
+  requestedDocuments = [],
+  documentCatalogOptions = [],
   auditDecisionNotes,
   auditAuthorizedScope,
   auditDecidedAt,
@@ -108,18 +132,70 @@ export function ClinicalAuditPanel({
   const router = useRouter()
   const [isPending, startTransition] = useTransition()
 
-  // Assign form state
+  const activeAreas = auditAreas.filter(a => a.active)
+  const useAreaMode = activeAreas.length > 0
+
+  // Assign form state (Área responsable + curaduría de documentos para el Auditor)
+  const initialAreaId = areaAssignment?.areaId && activeAreas.some(a => a.id === areaAssignment.areaId)
+    ? areaAssignment.areaId
+    : ''
   const initialAuditorId = assignedAuditorId && auditors.some(a => a.id === assignedAuditorId)
     ? assignedAuditorId
     : ''
+  const [selectedAreaId, setSelectedAreaId] = useState(initialAreaId)
   const [selectedAuditor, setSelectedAuditor] = useState(initialAuditorId)
   const [assignNotes, setAssignNotes] = useState('')
   const [showAssignForm, setShowAssignForm] = useState(false)
 
+  // Curaduría de documentos al momento de asignar al área
+  const confirmedDocs = getAuditConfirmedDocuments(requestedDocuments)
+  const [assignSelectedDocs, setAssignSelectedDocs] = useState<string[]>(() =>
+    confirmedDocs.map(d => d.label)
+  )
+  const [assignCustomDoc, setAssignCustomDoc] = useState('')
+
   // Return to Audit form state (Gestión Documental -> Auditoría)
   const [showReturnForm, setShowReturnForm] = useState(false)
+  const [returnAreaId, setReturnAreaId] = useState(initialAreaId || activeAreas[0]?.id || '')
   const [returnAuditorId, setReturnAuditorId] = useState(initialAuditorId || auditors[0]?.id || '')
   const [returnReason, setReturnReason] = useState('')
+
+  const normDoc = (s: string) =>
+    s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim()
+  const isAssignDocSelected = (label: string) =>
+    assignSelectedDocs.some(l => normDoc(l) === normDoc(label))
+  const toggleAssignDoc = (label: string) => {
+    setAssignSelectedDocs(prev =>
+      prev.some(l => normDoc(l) === normDoc(label))
+        ? prev.filter(l => normDoc(l) !== normDoc(label))
+        : [...prev, label]
+    )
+  }
+  const addAssignCustomDoc = () => {
+    const clean = assignCustomDoc.trim()
+    if (!clean) return
+    if (!isAssignDocSelected(clean)) {
+      setAssignSelectedDocs(prev => [...prev, clean])
+    }
+    setAssignCustomDoc('')
+  }
+
+  // Lista editable de documentos en el formulario de asignación
+  const editableAssignDocs: Array<{ label: string; fromPatient: boolean }> = []
+  const seenAssignDoc = new Set<string>()
+  for (const it of requestedDocuments) {
+    const k = normDoc(it.label)
+    if (seenAssignDoc.has(k)) continue
+    seenAssignDoc.add(k)
+    editableAssignDocs.push({ label: it.label, fromPatient: it.requestedByPatient !== false })
+  }
+  for (const lbl of assignSelectedDocs) {
+    const k = normDoc(lbl)
+    if (seenAssignDoc.has(k)) continue
+    seenAssignDoc.add(k)
+    editableAssignDocs.push({ label: lbl, fromPatient: false })
+  }
+  const extraAssignCatalog = documentCatalogOptions.filter(opt => !seenAssignDoc.has(normDoc(opt)))
 
   // Decision form state
   const [decision, setDecision] = useState<AuditDecision | null>(null)
@@ -153,18 +229,50 @@ export function ClinicalAuditPanel({
   const handleAssign = () => {
     setFeedback(null)
     startTransition(async () => {
-      const res = await assignRequestToAuditor({
-        requestId,
-        auditorId: selectedAuditor,
-        notes: assignNotes,
-      })
+      const shouldSendDocs = requestedDocuments.length > 0 || assignSelectedDocs.length > 0
+      const res = useAreaMode
+        ? await assignRequestToAuditArea({
+            requestId,
+            areaId: selectedAreaId,
+            ...(shouldSendDocs ? { selectedDocuments: assignSelectedDocs } : {}),
+            notes: assignNotes,
+          })
+        : await assignRequestToAuditor({
+            requestId,
+            auditorId: selectedAuditor,
+            ...(shouldSendDocs ? { selectedDocuments: assignSelectedDocs } : {}),
+            notes: assignNotes,
+          })
+
       if (!res.success) {
-        setFeedback({ type: 'err', text: res.error || 'Error al asignar auditor.' })
+        setFeedback({ type: 'err', text: res.error || 'Error al asignar la solicitud a Auditoría.' })
         return
       }
-      setFeedback({ type: 'ok', text: 'Solicitud asignada a Auditoría Médica/Legal correctamente.' })
+      const areaLabel = activeAreas.find(a => a.id === selectedAreaId)?.name
+      setFeedback({
+        type: 'ok',
+        text: useAreaMode && areaLabel
+          ? `Solicitud asignada al área "${areaLabel}" con los documentos confirmados.`
+          : 'Solicitud asignada a Auditoría Médica/Legal correctamente.',
+      })
       setShowAssignForm(false)
       setAssignNotes('')
+      router.refresh()
+    })
+  }
+
+  const handleClaimRequest = () => {
+    setFeedback(null)
+    startTransition(async () => {
+      const res = await claimAuditRequest({ requestId })
+      if (!res.success) {
+        setFeedback({ type: 'err', text: res.error || 'No se pudo tomar la solicitud.' })
+        return
+      }
+      setFeedback({
+        type: 'ok',
+        text: `Solicitud tomada correctamente${areaAssignment?.areaName ? ` (Área: ${areaAssignment.areaName})` : ''}. Tu usuario quedó registrado en el historial.`,
+      })
       router.refresh()
     })
   }
@@ -174,7 +282,9 @@ export function ClinicalAuditPanel({
     startTransition(async () => {
       const res = await returnRequestToAuditor({
         requestId,
-        auditorId: returnAuditorId || assignedAuditorId || undefined,
+        ...(useAreaMode
+          ? { areaId: returnAreaId || areaAssignment?.areaId || undefined }
+          : { auditorId: returnAuditorId || assignedAuditorId || undefined }),
         reason: returnReason,
       })
       if (!res.success) {
@@ -288,9 +398,11 @@ export function ClinicalAuditPanel({
               {directDeliveryWithoutAudit
                 ? 'Envío directo (sin auditoría)'
                 : auditStatus === 'returned_to_audit'
-                ? `↩️ Devuelta${assignedAuditorName ? ` · ${assignedAuditorName}` : ''}`
+                ? `↩️ Devuelta${areaAssignment?.areaName ? ` · ${areaAssignment.areaName}` : assignedAuditorName ? ` · ${assignedAuditorName}` : ''}`
                 : auditStatus === 'approved_partial' && isOpen
                 ? `Parcial · Falta aprobar resto`
+                : areaAssignment?.areaName
+                ? `${areaAssignment.areaName}${assignedAuditorName ? ` · ${assignedAuditorName}` : ' (Disponible)'}`
                 : assignedAuditorName
                 ? `${statusMeta.shortLabel} · ${assignedAuditorName}`
                 : statusMeta.shortLabel}
@@ -326,6 +438,48 @@ export function ClinicalAuditPanel({
             )}
           </div>
         </div>
+
+        {/* Assigned Area + Auditor Claim Banner */}
+        {areaAssignment && (
+          <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-1 min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="inline-flex items-center gap-1.5 text-xs font-extrabold px-2.5 py-0.5 rounded-full bg-indigo-600 text-white">
+                  <Building2 className="w-3.5 h-3.5" />
+                  Área: {areaAssignment.areaName}
+                </span>
+                {assignedAuditorName ? (
+                  <span className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">
+                    <UserCheck className="w-3.5 h-3.5 text-emerald-600" />
+                    Tomada por: {assignedAuditorName}
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
+                    Disponible en {areaAssignment.areaName} — pendiente que un Auditor la tome
+                  </span>
+                )}
+              </div>
+              {areaAssignment.notes && (
+                <p className="text-xs text-slate-700">
+                  <strong className="text-indigo-900">Nota de remisión:</strong> {areaAssignment.notes}
+                </p>
+              )}
+            </div>
+
+            {canDecide && isOpen && currentUserId !== assignedAuditorId && (
+              <Button
+                type="button"
+                size="sm"
+                disabled={isPending}
+                onClick={handleClaimRequest}
+                className="bg-indigo-700 hover:bg-indigo-800 text-white gap-1.5 shrink-0 font-semibold shadow-sm"
+              >
+                {isPending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Hand className="w-3.5 h-3.5" />}
+                {assignedAuditorId ? 'Tomar / Relevar Solicitud' : `Tomar Solicitud (${areaAssignment.areaName})`}
+              </Button>
+            )}
+          </div>
+        )}
 
         {/* Returned to Audit Highlight Banner */}
         {auditStatus === 'returned_to_audit' && (
@@ -436,7 +590,7 @@ export function ClinicalAuditPanel({
           </div>
         )}
 
-        {/* Action Row: Assign Auditor + Dictamen Buttons */}
+        {/* Action Row: Assign Area/Auditor + Dictamen Buttons */}
         <div className="flex flex-wrap items-center gap-2.5 pt-1">
           {canAssign && (
             <Button
@@ -444,14 +598,23 @@ export function ClinicalAuditPanel({
               variant="outline"
               size="sm"
               onClick={() => {
+                if (!showAssignForm) {
+                  setAssignSelectedDocs(confirmedDocs.map(d => d.label))
+                }
                 setShowAssignForm(prev => !prev)
                 setShowReturnForm(false)
                 setDecision(null)
               }}
-              className="gap-1.5 border-purple-200 text-purple-800 bg-purple-50/50 hover:bg-purple-100"
+              className="gap-1.5 border-purple-200 text-purple-800 bg-purple-50/50 hover:bg-purple-100 font-semibold"
             >
-              <UserCheck className="w-4 h-4" />
-              {assignedAuditorId ? 'Reasignar Auditor' : 'Asignar a Auditor'}
+              {useAreaMode ? <Building2 className="w-4 h-4" /> : <UserCheck className="w-4 h-4" />}
+              {useAreaMode
+                ? areaAssignment
+                  ? 'Reasignar Área / Documentos'
+                  : 'Asignar a Área'
+                : assignedAuditorId
+                ? 'Reasignar Auditor'
+                : 'Asignar a Auditor / Área'}
             </Button>
           )}
 
@@ -534,49 +697,191 @@ export function ClinicalAuditPanel({
           )}
         </div>
 
-        {/* Assign Auditor Collapsible Form */}
+        {/* Assign Area (or fallback Auditor) + Document Curation Collapsible Form */}
         {showAssignForm && (
-          <div className="rounded-xl border border-purple-200 bg-purple-50/40 p-4 space-y-3 animate-in fade-in">
-            <div className="space-y-1.5">
-              <Label className="text-xs font-bold text-purple-900">Seleccionar Auditor Médico / Legal</Label>
-              {auditors.length === 0 ? (
-                <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-900">
-                  No hay usuarios activos con rol <strong>Auditor</strong> en esta institución.{' '}
-                  <Link href="/admin/users" className="underline font-semibold hover:text-amber-950">
-                    Crear usuario Auditor →
-                  </Link>
+          <div className="rounded-xl border border-purple-200 bg-purple-50/40 p-4 space-y-4 animate-in fade-in">
+            {/* 1. Selector de Área Responsable (principal) o Auditor (si aún no hay áreas creadas) */}
+            {useAreaMode ? (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <Label className="text-xs font-bold text-purple-900 flex items-center gap-1.5">
+                    <Building2 className="w-3.5 h-3.5 text-purple-700" />
+                    1. Seleccionar Área Responsable *
+                  </Label>
+                  <AuditAreasManager
+                    institutionId={institutionId}
+                    initialAreas={auditAreas}
+                    auditors={auditors}
+                    triggerLabel="Administrar Áreas"
+                    triggerClassName="h-7 text-[11px] gap-1 border-purple-200 bg-white text-purple-800 hover:bg-purple-50"
+                  />
                 </div>
-              ) : (
-                <>
-                  <select
-                    value={selectedAuditor}
-                    onChange={e => setSelectedAuditor(e.target.value)}
-                    className="flex h-10 w-full rounded-lg border border-purple-200 bg-white px-3 text-sm focus:outline-none focus:ring-2 focus:ring-purple-600"
-                  >
-                    <option value="">— Seleccione un auditor —</option>
-                    {auditors.map(a => (
-                      <option key={a.id} value={a.id}>
-                        {formatAuditorOptionLabel(a)}
-                      </option>
-                    ))}
-                  </select>
-                  {auditors.every(a => a.is_dedicated_auditor === false) && (
-                    <p className="text-[11px] text-amber-700">
-                      Aún no hay usuarios con rol <strong>Auditor</strong> creados; se muestran administradores habilitados como respaldo.
-                    </p>
+                <select
+                  value={selectedAreaId}
+                  onChange={e => setSelectedAreaId(e.target.value)}
+                  className="flex h-10 w-full rounded-lg border border-purple-200 bg-white px-3 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-purple-600"
+                >
+                  <option value="">— Seleccione el área clínica (UCI, Urgencias, Admisiones...) —</option>
+                  {activeAreas.map(area => (
+                    <option key={area.id} value={area.id}>
+                      {area.name}
+                    </option>
+                  ))}
+                </select>
+                <p className="text-[11px] text-purple-800/80">
+                  La solicitud quedará disponible para los auditores de esta área; al tomarla o dictaminarla, su usuario quedará registrado automáticamente en el historial.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                <div className="rounded-lg border border-indigo-200 bg-indigo-50/80 px-3 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <p className="text-xs text-indigo-900">
+                    <strong>¿Deseas asignar por Área Clínica</strong> (UCI, Urgencias, Admisiones, Hospitalización 2° Piso)? Configura tus áreas en 1 clic:
+                  </p>
+                  <AuditAreasManager
+                    institutionId={institutionId}
+                    initialAreas={auditAreas}
+                    auditors={auditors}
+                    triggerLabel="Crear Áreas Clínicas"
+                    triggerClassName="h-7 text-xs gap-1 border-indigo-300 bg-white text-indigo-800 hover:bg-indigo-100 shrink-0"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-bold text-purple-900">O asignar directamente a un Auditor Médico / Legal</Label>
+                  {auditors.length === 0 ? (
+                    <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-900">
+                      No hay usuarios activos con rol <strong>Auditor</strong> en esta institución.{' '}
+                      <Link href="/admin/users" className="underline font-semibold hover:text-amber-950">
+                        Crear usuario Auditor →
+                      </Link>
+                    </div>
+                  ) : (
+                    <select
+                      value={selectedAuditor}
+                      onChange={e => setSelectedAuditor(e.target.value)}
+                      className="flex h-10 w-full rounded-lg border border-purple-200 bg-white px-3 text-sm focus:outline-none focus:ring-2 focus:ring-purple-600"
+                    >
+                      <option value="">— Seleccione un auditor —</option>
+                      {auditors.map(a => (
+                        <option key={a.id} value={a.id}>
+                          {formatAuditorOptionLabel(a)}
+                        </option>
+                      ))}
+                    </select>
                   )}
-                </>
-              )}
-            </div>
+                </div>
+              </div>
+            )}
+
+            {/* 2. Curaduría de Documentos Clínicos para el Auditor */}
+            {(editableAssignDocs.length > 0 || extraAssignCatalog.length > 0) && (
+              <div className="rounded-xl border border-indigo-200 bg-white p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <Label className="text-xs font-bold text-indigo-950 flex items-center gap-1.5">
+                    <ClipboardList className="w-3.5 h-3.5 text-indigo-600" />
+                    2. Documentos que realmente requiere el paciente (lo que verá el Auditor)
+                  </Label>
+                  <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200">
+                    {assignSelectedDocs.length} confirmado{assignSelectedDocs.length !== 1 ? 's' : ''}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  Desmarca los documentos que el paciente solicitó pero <strong>no tiene o no aplican</strong> (ej. FURIPS) y marca o agrega los que sí debe auditar el área.
+                </p>
+
+                {editableAssignDocs.length > 0 && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {editableAssignDocs.map(doc => {
+                      const checked = isAssignDocSelected(doc.label)
+                      return (
+                        <button
+                          key={doc.label}
+                          type="button"
+                          onClick={() => toggleAssignDoc(doc.label)}
+                          className={`flex items-center gap-2 text-left rounded-lg border px-3 py-2 text-xs transition-all ${
+                            checked
+                              ? 'bg-indigo-50 border-indigo-400 text-indigo-950 font-semibold'
+                              : 'bg-slate-50 border-slate-200 text-slate-400 line-through'
+                          }`}
+                        >
+                          <span
+                            className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 ${
+                              checked ? 'bg-indigo-600 border-indigo-600 text-white' : 'bg-white border-slate-300'
+                            }`}
+                          >
+                            {checked && <Check className="w-3 h-3 stroke-[3]" />}
+                          </span>
+                          <span className="flex-1 leading-snug">{doc.label}</span>
+                          {!checked && doc.fromPatient && (
+                            <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 no-underline shrink-0">
+                              Descartado
+                            </span>
+                          )}
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
+
+                {extraAssignCatalog.length > 0 && (
+                  <div className="space-y-1 pt-1">
+                    <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                      Agregar otro documento del catálogo:
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {extraAssignCatalog.map(opt => (
+                        <button
+                          key={opt}
+                          type="button"
+                          onClick={() => toggleAssignDoc(opt)}
+                          className="inline-flex items-center gap-1 text-[11px] font-medium px-2.5 py-1 rounded-full bg-slate-50 hover:bg-indigo-50 text-slate-600 hover:text-indigo-800 border border-slate-200 hover:border-indigo-300 transition-colors"
+                        >
+                          <Plus className="h-3 w-3" />
+                          {opt}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex gap-2 pt-0.5">
+                  <Input
+                    value={assignCustomDoc}
+                    onChange={e => setAssignCustomDoc(e.target.value)}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault()
+                        addAssignCustomDoc()
+                      }
+                    }}
+                    placeholder="Agregar otro documento puntual (opcional)..."
+                    className="h-8 text-xs flex-1"
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={!assignCustomDoc.trim()}
+                    onClick={addAssignCustomDoc}
+                    className="h-8 text-xs gap-1"
+                  >
+                    <Plus className="h-3 w-3" /> Añadir
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {/* 3. Nota de remisión */}
             <div className="space-y-1.5">
-              <Label className="text-xs font-semibold text-slate-600">Nota de remisión (opcional)</Label>
+              <Label className="text-xs font-semibold text-slate-600">Nota de remisión para el Área / Auditor (opcional)</Label>
               <Input
                 value={assignNotes}
                 onChange={e => setAssignNotes(e.target.value)}
-                placeholder="Ej: Validar parentesco y certificado de defunción antes de entrega..."
+                placeholder="Ej: Paciente atendido en UCI del 10 al 15 dic. No aplica FURIPS (enfermedad general)..."
                 className="bg-white h-9 text-sm"
               />
             </div>
+
             <div className="flex justify-end gap-2">
               <Button type="button" variant="ghost" size="sm" onClick={() => setShowAssignForm(false)}>
                 Cancelar
@@ -584,12 +889,16 @@ export function ClinicalAuditPanel({
               <Button
                 type="button"
                 size="sm"
-                disabled={isPending || !selectedAuditor}
+                disabled={
+                  isPending ||
+                  (useAreaMode ? !selectedAreaId : !selectedAuditor) ||
+                  (requestedDocuments.length > 0 && assignSelectedDocs.length === 0)
+                }
                 onClick={handleAssign}
                 className="bg-purple-700 hover:bg-purple-800 text-white gap-1.5"
               >
                 {isPending && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                Confirmar Asignación
+                {useAreaMode ? 'Confirmar Asignación al Área' : 'Confirmar Asignación'}
               </Button>
             </div>
           </div>
@@ -608,8 +917,24 @@ export function ClinicalAuditPanel({
               </p>
             </div>
             <div className="space-y-1.5">
-              <Label className="text-xs font-bold text-orange-950">Auditor destinatario</Label>
-              {auditors.length === 0 ? (
+              <Label className="text-xs font-bold text-orange-950">
+                {useAreaMode ? 'Área destinataria de la devolución' : 'Auditor destinatario'}
+              </Label>
+              {useAreaMode ? (
+                <select
+                  value={returnAreaId}
+                  onChange={e => setReturnAreaId(e.target.value)}
+                  className="flex h-10 w-full rounded-lg border border-orange-200 bg-white px-3 text-sm focus:outline-none focus:ring-2 focus:ring-orange-500"
+                >
+                  <option value="">— Seleccione el área —</option>
+                  {activeAreas.map(area => (
+                    <option key={area.id} value={area.id}>
+                      {area.name}
+                      {area.id === areaAssignment?.areaId ? ' (Área actual)' : ''}
+                    </option>
+                  ))}
+                </select>
+              ) : auditors.length === 0 ? (
                 <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
                   No hay auditores activos configurados en la institución.
                 </div>
@@ -647,7 +972,11 @@ export function ClinicalAuditPanel({
               <Button
                 type="button"
                 size="sm"
-                disabled={isPending || !returnAuditorId || returnReason.trim().length < 10}
+                disabled={
+                  isPending ||
+                  (useAreaMode ? !returnAreaId : !returnAuditorId) ||
+                  returnReason.trim().length < 10
+                }
                 onClick={handleReturnToAudit}
                 className="bg-orange-600 hover:bg-orange-700 text-white gap-1.5"
               >

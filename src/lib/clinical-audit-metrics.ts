@@ -5,6 +5,7 @@ import {
   isPendingForAuditor,
   type AuditStatus,
 } from '@/lib/clinical-audit'
+import { extractAuditAreaAssignment } from '@/lib/audit-areas'
 
 export interface RawAuditRequestRow {
   id: string
@@ -283,6 +284,13 @@ export function computeClinicalAuditReport(params: {
           ? 'warning'
           : 'ok'
 
+      const areaAssignment = extractAuditAreaAssignment(pJson)
+      const assignedDisplay = r.assigned_auditor_id
+        ? `${params.userNameMap[r.assigned_auditor_id] || 'Auditor'}${areaAssignment ? ` (${areaAssignment.areaName})` : ''}`
+        : areaAssignment
+        ? `Área: ${areaAssignment.areaName} (Sin tomar)`
+        : 'Sin asignar'
+
       slaWatchlist.push({
         id: r.id,
         radicado: r.radicado,
@@ -291,9 +299,7 @@ export function computeClinicalAuditReport(params: {
         applicantType,
         status: r.status,
         auditStatus,
-        assignedAuditorName: r.assigned_auditor_id
-          ? (params.userNameMap[r.assigned_auditor_id] || 'Auditor')
-          : 'Sin asignar',
+        assignedAuditorName: assignedDisplay,
         pendingDocumentsNotes: r.pending_documents_notes || null,
         createdAt: r.created_at,
         daysOpen,

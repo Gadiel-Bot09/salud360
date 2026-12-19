@@ -12,8 +12,13 @@ import {
   isPendingForAuditor,
   type AuditStatus,
 } from '@/lib/clinical-audit'
-import { assignRequestToAuditor } from '@/app/admin/requests/audit-actions'
+import {
+  assignRequestToAuditArea,
+  assignRequestToAuditor,
+  claimAuditRequest,
+} from '@/app/admin/requests/audit-actions'
 import type { RequestedDocumentItem } from '@/lib/requested-documents'
+import { getUserAuditAreaIds, type AuditArea } from '@/lib/audit-areas'
 import type { AuditorCandidate } from '@/components/admin/clinical-audit-panel'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -37,6 +42,8 @@ import {
   Filter,
   RotateCcw,
   PackageCheck,
+  Building2,
+  Hand,
 } from 'lucide-react'
 
 export interface AuditQueueRow {
@@ -49,6 +56,8 @@ export interface AuditQueueRow {
   patientDocument: string
   applicantType: string | null
   requestedDocuments?: RequestedDocumentItem[]
+  assignedAreaId?: string | null
+  assignedAreaName?: string | null
   auditStatus: AuditStatus
   assignedAuditorId: string | null
   assignedAuditorName: string | null
@@ -74,24 +83,34 @@ type QueueTab =
 export function AuditQueueTable({
   rows,
   auditors,
+  auditAreas = [],
   currentUserId,
   canAssign,
+  canDecide = false,
   slaAlertDays,
 }: {
   rows: AuditQueueRow[]
   auditors: AuditorCandidate[]
+  auditAreas?: AuditArea[]
   currentUserId: string
   canAssign: boolean
+  canDecide?: boolean
   slaAlertDays: number
 }) {
   const router = useRouter()
   const [activeTab, setActiveTab] = useState<QueueTab>('in_audit')
   const [onlyMine, setOnlyMine] = useState(false)
+  const [areaFilter, setAreaFilter] = useState<string>('all')
   const [search, setSearch] = useState('')
   const [quickAssignMap, setQuickAssignMap] = useState<Record<string, string>>({})
   const [assigningId, setAssigningId] = useState<string | null>(null)
+  const [claimingId, setClaimingId] = useState<string | null>(null)
   const [isPending, startTransition] = useTransition()
   const [errMsg, setErrMsg] = useState<string | null>(null)
+
+  const activeAreas = auditAreas.filter(a => a.active)
+  const useAreaMode = activeAreas.length > 0
+  const myAreaIds = useMemo(() => getUserAuditAreaIds(activeAreas, currentUserId), [activeAreas, currentUserId])
 
   const todayStart = startOfDay(new Date())
 
@@ -124,7 +143,10 @@ export function AuditQueueTable({
       }
       if (pendingForAuditor) {
         inAudit++
-        if (r.assignedAuditorId === currentUserId) myAssigned++
+        const matchesMyScope =
+          r.assignedAuditorId === currentUserId ||
+          (!r.assignedAuditorId && Boolean(r.assignedAreaId) && myAreaIds.includes(r.assignedAreaId!))
+        if (matchesMyScope) myAssigned++
       } else if (open && r.auditStatus === 'denied' && r.assignedAuditorId === currentUserId) {
         myAssigned++
       }
@@ -146,12 +168,25 @@ export function AuditQueueTable({
     }
 
     return { unassigned, inAudit, returned, partial, myAssigned, readyForDelivery, denied, critical, all: rows.length }
-  }, [rows, currentUserId, slaAlertDays])
+  }, [rows, currentUserId, slaAlertDays, myAreaIds])
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
     const matched = rows.filter(r => {
-      if (onlyMine && r.assignedAuditorId !== currentUserId) return false
+      if (onlyMine) {
+        const matchesMine =
+          r.assignedAuditorId === currentUserId ||
+          (!r.assignedAuditorId && Boolean(r.assignedAreaId) && myAreaIds.includes(r.assignedAreaId!))
+        if (!matchesMine) return false
+      }
+
+      if (areaFilter !== 'all') {
+        if (areaFilter === '__unassigned__') {
+          if (r.assignedAreaId) return false
+        } else if (r.assignedAreaId !== areaFilter) {
+          return false
+        }
+      }
 
       const open = isOpen(r)
       if (activeTab === 'unassigned') {
@@ -177,6 +212,7 @@ export function AuditQueueTable({
         r.patientDocument.toLowerCase().includes(q) ||
         (r.applicantType || '').toLowerCase().includes(q) ||
         (r.assignedAuditorName || '').toLowerCase().includes(q) ||
+        (r.assignedAreaName || '').toLowerCase().includes(q) ||
         (r.pendingDocumentsNotes || '').toLowerCase().includes(q) ||
         (r.requestedDocuments || []).some(d => d.label.toLowerCase().includes(q))
       )
@@ -192,18 +228,34 @@ export function AuditQueueTable({
       })
     }
     return matched
-  }, [rows, activeTab, onlyMine, search, currentUserId, slaAlertDays])
+  }, [rows, activeTab, onlyMine, areaFilter, search, currentUserId, slaAlertDays, myAreaIds])
 
   const handleQuickAssign = (requestId: string) => {
-    const auditorId = quickAssignMap[requestId]
-    if (!auditorId) return
+    const targetId = quickAssignMap[requestId]
+    if (!targetId) return
     setErrMsg(null)
     setAssigningId(requestId)
     startTransition(async () => {
-      const res = await assignRequestToAuditor({ requestId, auditorId })
+      const res = useAreaMode
+        ? await assignRequestToAuditArea({ requestId, areaId: targetId })
+        : await assignRequestToAuditor({ requestId, auditorId: targetId })
       setAssigningId(null)
       if (!res.success) {
-        setErrMsg(res.error || 'No se pudo asignar el auditor.')
+        setErrMsg(res.error || 'No se pudo asignar la solicitud.')
+        return
+      }
+      router.refresh()
+    })
+  }
+
+  const handleQuickClaim = (requestId: string) => {
+    setErrMsg(null)
+    setClaimingId(requestId)
+    startTransition(async () => {
+      const res = await claimAuditRequest({ requestId })
+      setClaimingId(null)
+      if (!res.success) {
+        setErrMsg(res.error || 'No se pudo tomar la solicitud.')
         return
       }
       router.refresh()
@@ -254,19 +306,37 @@ export function AuditQueueTable({
           <Input
             value={search}
             onChange={e => setSearch(e.target.value)}
-            placeholder="Buscar por radicado, paciente, documento, solicitante o auditor..."
+            placeholder="Buscar por radicado, paciente, documento, área, auditor..."
             className="pl-9 h-9 text-sm"
           />
         </div>
 
-        <div className="flex items-center gap-3 flex-wrap">
+        <div className="flex items-center gap-2.5 flex-wrap">
+          {activeAreas.length > 0 && (
+            <div className="flex items-center gap-1.5">
+              <Building2 className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+              <select
+                value={areaFilter}
+                onChange={e => setAreaFilter(e.target.value)}
+                className="h-9 rounded-xl border border-indigo-200 bg-indigo-50/40 px-2.5 text-xs font-semibold text-indigo-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              >
+                <option value="all">Todas las áreas</option>
+                {activeAreas.map(a => (
+                  <option key={a.id} value={a.id}>
+                    Área: {a.name}
+                  </option>
+                ))}
+                <option value="__unassigned__">Sin área asignada</option>
+              </select>
+            </div>
+          )}
           <label className="inline-flex items-center gap-2 text-xs font-semibold text-purple-900 bg-purple-50 border border-purple-200 px-3 py-1.5 rounded-xl cursor-pointer">
             <input
               type="checkbox"
               checked={onlyMine}
               onChange={e => setOnlyMine(e.target.checked)}
             />
-            Solo mis pendientes ({kpis.myAssigned})
+            {myAreaIds.length > 0 ? `Mis áreas y pendientes (${kpis.myAssigned})` : `Solo mis pendientes (${kpis.myAssigned})`}
           </label>
           <span className="text-xs text-slate-400 font-medium">
             Mostrando {filtered.length} expediente{filtered.length === 1 ? '' : 's'}
@@ -288,7 +358,7 @@ export function AuditQueueTable({
               <TableHead>Radicado / Fecha</TableHead>
               <TableHead>Paciente y Solicitante</TableHead>
               <TableHead>Estado Auditoría</TableHead>
-              <TableHead>Auditor Asignado</TableHead>
+              <TableHead>{useAreaMode ? 'Área / Auditor' : 'Auditor Asignado'}</TableHead>
               <TableHead>SLA</TableHead>
               <TableHead className="text-right">Gestión</TableHead>
             </TableRow>
@@ -392,27 +462,77 @@ export function AuditQueueTable({
                     </TableCell>
 
                     <TableCell className="align-top">
-                      {r.assignedAuditorName ? (
+                      {r.assignedAreaName ? (
+                        <div className="space-y-1.5">
+                          <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-indigo-100 text-indigo-800 border border-indigo-200">
+                            <Building2 className="w-3 h-3" />
+                            {r.assignedAreaName}
+                          </span>
+                          {r.assignedAuditorName ? (
+                            <p className="text-xs font-semibold text-slate-700">
+                              Auditor: {r.assignedAuditorName}
+                            </p>
+                          ) : open ? (
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-[11px] font-medium text-amber-700">Sin tomar</span>
+                              {canDecide && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={isPending && claimingId === r.id}
+                                  onClick={() => handleQuickClaim(r.id)}
+                                  className="h-6 px-2 text-[11px] gap-1 border-indigo-300 bg-indigo-50 text-indigo-800 hover:bg-indigo-100 font-semibold"
+                                >
+                                  {isPending && claimingId === r.id ? (
+                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                  ) : (
+                                    <Hand className="w-3 h-3" />
+                                  )}
+                                  Tomar
+                                </Button>
+                              )}
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : r.assignedAuditorName ? (
                         <span className="text-xs font-semibold text-slate-700">
                           {r.assignedAuditorName}
                         </span>
                       ) : canAssign && open ? (
                         <div className="flex items-center gap-1.5">
-                          <select
-                            value={quickAssignMap[r.id] || ''}
-                            onChange={e =>
-                              setQuickAssignMap(prev => ({ ...prev, [r.id]: e.target.value }))
-                            }
-                            disabled={auditors.length === 0}
-                            className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs max-w-[190px] disabled:opacity-60"
-                          >
-                            <option value="">{auditors.length === 0 ? 'Sin auditores' : 'Asignar auditor...'}</option>
-                            {auditors.map(a => (
-                              <option key={a.id} value={a.id}>
-                                {formatAuditorOptionLabel(a)}
-                              </option>
-                            ))}
-                          </select>
+                          {useAreaMode ? (
+                            <select
+                              value={quickAssignMap[r.id] || ''}
+                              onChange={e =>
+                                setQuickAssignMap(prev => ({ ...prev, [r.id]: e.target.value }))
+                              }
+                              className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs max-w-[190px]"
+                            >
+                              <option value="">Asignar área...</option>
+                              {activeAreas.map(area => (
+                                <option key={area.id} value={area.id}>
+                                  {area.name}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <select
+                              value={quickAssignMap[r.id] || ''}
+                              onChange={e =>
+                                setQuickAssignMap(prev => ({ ...prev, [r.id]: e.target.value }))
+                              }
+                              disabled={auditors.length === 0}
+                              className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs max-w-[190px] disabled:opacity-60"
+                            >
+                              <option value="">{auditors.length === 0 ? 'Sin auditores' : 'Asignar auditor...'}</option>
+                              {auditors.map(a => (
+                                <option key={a.id} value={a.id}>
+                                  {formatAuditorOptionLabel(a)}
+                                </option>
+                              ))}
+                            </select>
+                          )}
                           <Button
                             type="button"
                             size="sm"

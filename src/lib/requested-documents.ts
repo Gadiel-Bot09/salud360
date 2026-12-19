@@ -11,7 +11,7 @@
  * sin migrar ni romper solicitudes existentes.
  */
 
-export type RequestedDocumentStatus = 'requested' | 'approved' | 'denied' | 'delivered'
+export type RequestedDocumentStatus = 'requested' | 'excluded' | 'approved' | 'denied' | 'delivered'
 
 export interface RequestedDocumentItem {
   /** Identificador estable derivado de la etiqueta (ej. "doc_epicrisis") */
@@ -20,14 +20,28 @@ export interface RequestedDocumentItem {
   label: string
   /** True cuando el paciente lo escribió manualmente mediante la opción "Otro" */
   isCustom?: boolean
-  /** Estado del documento dentro del flujo (Parte 1: siempre 'requested'; Parte 2: approved/denied/delivered) */
+  /** True si el paciente marcó este ítem en el portal; false si lo añadió Gestión Documental */
+  requestedByPatient?: boolean
+  /** True si Gestión Documental confirmó que SÍ aplica para Auditoría; false si lo descartó */
+  selectedForAudit?: boolean
+  /** Estado del documento dentro del flujo */
   status: RequestedDocumentStatus
-  /** Reservado para Parte 2: observación puntual de Auditoría o Gestión Documental */
+  /** Observación puntual de Gestión Documental o Auditoría */
   notes?: string | null
+}
+
+export interface DocumentCurationMeta {
+  curatedAt: string
+  curatedById?: string | null
+  curatedByName?: string | null
+  selectedCount: number
+  excludedCount: number
+  addedCount: number
 }
 
 /** Clave reservada en `patient_data_json` (inicia con `_` para ocultarse en correos/tablas genéricas) */
 export const REQUESTED_DOCUMENTS_JSON_KEY = '_requested_documents'
+export const DOCUMENTS_CURATION_META_JSON_KEY = '_documents_curated'
 
 /** Etiqueta oficial por defecto del campo en el constructor de formularios */
 export const REQUESTED_DOCUMENTS_FIELD_ID = 'hc-documentos'
@@ -97,6 +111,8 @@ export function buildRequestedDocumentItems(rawLabels: string[]): RequestedDocum
       id: finalId,
       label: cleanLabel,
       ...(isCustom ? { isCustom: true } : {}),
+      requestedByPatient: true,
+      selectedForAudit: true,
       status: 'requested',
     })
   }
@@ -115,7 +131,13 @@ export function serializeRequestedDocuments(items: RequestedDocumentItem[]): str
 }
 
 function isValidStatus(status: unknown): status is RequestedDocumentStatus {
-  return status === 'requested' || status === 'approved' || status === 'denied' || status === 'delivered'
+  return (
+    status === 'requested' ||
+    status === 'excluded' ||
+    status === 'approved' ||
+    status === 'denied' ||
+    status === 'delivered'
+  )
 }
 
 /**
@@ -136,11 +158,25 @@ export function extractRequestedDocuments(
       if (!entry || typeof entry !== 'object') continue
       const label = String((entry as any).label || '').trim()
       if (!label) continue
+      const status: RequestedDocumentStatus = isValidStatus((entry as any).status)
+        ? (entry as any).status
+        : 'requested'
+      const requestedByPatient =
+        typeof (entry as any).requestedByPatient === 'boolean'
+          ? (entry as any).requestedByPatient
+          : true
+      const selectedForAudit =
+        typeof (entry as any).selectedForAudit === 'boolean'
+          ? (entry as any).selectedForAudit
+          : status !== 'excluded'
+
       parsed.push({
         id: String((entry as any).id || slugifyDocumentId(label)),
         label,
         ...(Boolean((entry as any).isCustom) ? { isCustom: true } : {}),
-        status: isValidStatus((entry as any).status) ? (entry as any).status : 'requested',
+        requestedByPatient,
+        selectedForAudit,
+        status,
         ...(typeof (entry as any).notes === 'string' && (entry as any).notes.trim()
           ? { notes: (entry as any).notes.trim() }
           : {}),
@@ -191,4 +227,167 @@ export function isRequestedDocumentsLabelKey(key: string): boolean {
     norm === 'documentos solicitados' ||
     norm === 'documentos a solicitar'
   )
+}
+
+/**
+ * Extrae metadatos de curaduría documental (si Gestión Documental ya ajustó los documentos).
+ */
+export function extractDocumentCurationMeta(
+  patientData?: Record<string, any> | null
+): DocumentCurationMeta | null {
+  if (!patientData || typeof patientData !== 'object') return null
+  const raw = patientData[DOCUMENTS_CURATION_META_JSON_KEY]
+  if (!raw || typeof raw !== 'object') return null
+  if (!raw.curatedAt) return null
+  return {
+    curatedAt: String(raw.curatedAt),
+    curatedById: raw.curatedById || null,
+    curatedByName: raw.curatedByName || null,
+    selectedCount: Number(raw.selectedCount || 0),
+    excludedCount: Number(raw.excludedCount || 0),
+    addedCount: Number(raw.addedCount || 0),
+  }
+}
+
+/**
+ * Devuelve únicamente los documentos confirmados que debe ver y auditar el Auditor.
+ */
+export function getAuditConfirmedDocuments(
+  items: RequestedDocumentItem[]
+): RequestedDocumentItem[] {
+  return (items || []).filter(it => it.selectedForAudit !== false && it.status !== 'excluded')
+}
+
+/**
+ * Devuelve los documentos originalmente pedidos por el paciente pero descartados
+ * por Gestión Documental (ej. porque el paciente no tiene FURIPS o no aplica).
+ */
+export function getExcludedDocuments(
+  items: RequestedDocumentItem[]
+): RequestedDocumentItem[] {
+  return (items || []).filter(it => it.selectedForAudit === false || it.status === 'excluded')
+}
+
+/**
+ * Aplica la curaduría de Gestión Documental sobre los documentos de una solicitud:
+ * - Preserva 100% de la selección original del paciente (los desmarcados pasan a `excluded`
+ *   con `requestedByPatient: true, selectedForAudit: false` para trazabilidad legal).
+ * - Los seleccionados quedan con `selectedForAudit: true, status: 'requested'` (o mantienen
+ *   su estado si ya tenían uno activo).
+ * - Si Gestión Documental agrega documentos que el paciente no marcó, se incorporan con
+ *   `requestedByPatient: false, selectedForAudit: true`.
+ */
+export function applyDocumentCuration(params: {
+  existingItems: RequestedDocumentItem[]
+  selectedLabels: string[]
+  curatedById?: string | null
+  curatedByName?: string | null
+  nowIso?: string
+}): {
+  items: RequestedDocumentItem[]
+  meta: DocumentCurationMeta
+  confirmedLabels: string[]
+  excludedLabels: string[]
+  addedLabels: string[]
+} {
+  const norm = (s: string) =>
+    (s || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim()
+
+  const cleanSelected: string[] = []
+  const selectedNormSet = new Set<string>()
+
+  for (const raw of params.selectedLabels || []) {
+    const trimmed = String(raw || '').trim()
+    if (!trimmed) continue
+    const clean = /^otro\s*:/i.test(trimmed) ? trimmed.replace(/^otro\s*:\s*/i, '').trim() : trimmed
+    if (!clean) continue
+    const key = norm(clean)
+    if (selectedNormSet.has(key)) continue
+    selectedNormSet.add(key)
+    cleanSelected.push(clean)
+  }
+
+  const nextItems: RequestedDocumentItem[] = []
+  const handledNorm = new Set<string>()
+
+  // 1. Evaluar ítems existentes (preservando todo lo originalmente pedido por el paciente)
+  for (const prev of params.existingItems || []) {
+    const key = norm(prev.label)
+    if (!key || handledNorm.has(key)) continue
+    handledNorm.add(key)
+
+    const isSelected = selectedNormSet.has(key)
+    const wasRequestedByPatient = prev.requestedByPatient !== false
+
+    if (isSelected) {
+      nextItems.push({
+        ...prev,
+        requestedByPatient: wasRequestedByPatient,
+        selectedForAudit: true,
+        status: prev.status === 'excluded' ? 'requested' : prev.status,
+      })
+    } else if (wasRequestedByPatient) {
+      // Conservar para trazabilidad legal pero excluido de la vista del Auditor
+      nextItems.push({
+        ...prev,
+        requestedByPatient: true,
+        selectedForAudit: false,
+        status: 'excluded',
+      })
+    }
+    // Si había sido agregado previamente por Gestión Documental y ahora lo desmarcan, simplemente se retira
+  }
+
+  // 2. Incorporar documentos nuevos agregados por Gestión Documental
+  for (const label of cleanSelected) {
+    const key = norm(label)
+    if (handledNorm.has(key)) continue
+    handledNorm.add(key)
+
+    const baseId = slugifyDocumentId(label)
+    let finalId = baseId
+    let suffix = 2
+    while (nextItems.some(it => it.id === finalId)) {
+      finalId = `${baseId}_${suffix++}`
+    }
+
+    nextItems.push({
+      id: finalId,
+      label,
+      requestedByPatient: false,
+      selectedForAudit: true,
+      status: 'requested',
+    })
+  }
+
+  const confirmedLabels = nextItems
+    .filter(it => it.selectedForAudit !== false && it.status !== 'excluded')
+    .map(it => it.label)
+  const excludedLabels = nextItems
+    .filter(it => it.selectedForAudit === false || it.status === 'excluded')
+    .map(it => it.label)
+  const addedLabels = nextItems
+    .filter(it => it.requestedByPatient === false && it.selectedForAudit !== false)
+    .map(it => it.label)
+
+  const meta: DocumentCurationMeta = {
+    curatedAt: params.nowIso || new Date().toISOString(),
+    curatedById: params.curatedById || null,
+    curatedByName: params.curatedByName || null,
+    selectedCount: confirmedLabels.length,
+    excludedCount: excludedLabels.length,
+    addedCount: addedLabels.length,
+  }
+
+  return {
+    items: nextItems,
+    meta,
+    confirmedLabels,
+    excludedLabels,
+    addedLabels,
+  }
 }

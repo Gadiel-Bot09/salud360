@@ -19,7 +19,8 @@ import { formatCO } from '@/lib/utils'
 import { differenceInDays, startOfDay } from 'date-fns'
 import Link from 'next/link'
 import { ExportButtons } from './export-buttons'
-import { extractRequestedDocuments } from '@/lib/requested-documents'
+import { extractRequestedDocuments, getAuditConfirmedDocuments } from '@/lib/requested-documents'
+import { extractAuditAreaAssignment } from '@/lib/audit-areas'
 
 const PAGE_SIZE = 30
 const VALID_FILTERS = ['received', 'delayed', 'processing', 'partial_delivery', 'responded', 'closed', 'escalated', 'all'] as const
@@ -78,17 +79,19 @@ export function RequestsTable({
         if (!q) return true
         const patientName = req.patient_data_json?.fullName || req.patient_data_json?.['Nombre Completo'] || ''
         const servicio = req.patient_data_json?.['Tipo de Solicitud'] || ''
-        const reqDocsText = extractRequestedDocuments(req.patient_data_json)
+        const reqDocsText = getAuditConfirmedDocuments(extractRequestedDocuments(req.patient_data_json))
             .map(d => d.label)
             .join(' ')
             .toLowerCase()
+        const assignedAreaName = (extractAuditAreaAssignment(req.patient_data_json)?.areaName || '').toLowerCase()
         return (
             req.radicado?.toLowerCase().includes(q) ||
             patientName.toLowerCase().includes(q) ||
             req.patient_document_number?.toLowerCase().includes(q) ||
             req.type?.toLowerCase().includes(q) ||
             servicio.toLowerCase().includes(q) ||
-            reqDocsText.includes(q)
+            reqDocsText.includes(q) ||
+            assignedAreaName.includes(q)
         )
     }
 
@@ -367,7 +370,7 @@ export function RequestsTable({
                                                     <span className="leading-snug">{req.type}</span>
                                                 </div>
                                                 {(() => {
-                                                    const reqDocs = extractRequestedDocuments(req.patient_data_json)
+                                                    const reqDocs = getAuditConfirmedDocuments(extractRequestedDocuments(req.patient_data_json))
                                                     if (reqDocs.length === 0) return null
                                                     const visible = reqDocs.slice(0, 2)
                                                     const remaining = reqDocs.length - visible.length
@@ -397,6 +400,15 @@ export function RequestsTable({
                                         <TableCell>
                                             <div className="space-y-1">
                                                 {getStatusBadge(req.status)}
+                                                {(() => {
+                                                    const area = extractAuditAreaAssignment(req.patient_data_json)
+                                                    if (!area) return null
+                                                    return (
+                                                        <span className="inline-block text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200">
+                                                            🏥 {area.areaName}
+                                                        </span>
+                                                    )
+                                                })()}
                                                 {req.status === 'partial_delivery' && req.pending_documents_notes && (
                                                     <p className="text-[11px] text-orange-800 font-medium max-w-[190px] truncate" title={req.pending_documents_notes}>
                                                         Falta: {req.pending_documents_notes}

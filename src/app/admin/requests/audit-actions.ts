@@ -5,6 +5,20 @@ import { createClient as createAdminClient } from '@supabase/supabase-js'
 import { revalidatePath } from 'next/cache'
 import { sendStatusUpdateEmail } from '@/lib/brevo'
 import { AUDIT_STATUS_META, canUserActAsAuditor, normalizeAuditStatus, type AuditDecision } from '@/lib/clinical-audit'
+import {
+  AUDIT_ASSIGNMENT_JSON_KEY,
+  extractAuditAreaAssignment,
+  resolveInstitutionAuditAreas,
+  slugifyAuditAreaId,
+  type AuditArea,
+  type AuditAreaAssignment,
+} from '@/lib/audit-areas'
+import {
+  DOCUMENTS_CURATION_META_JSON_KEY,
+  REQUESTED_DOCUMENTS_JSON_KEY,
+  applyDocumentCuration,
+  extractRequestedDocuments,
+} from '@/lib/requested-documents'
 
 function getAdminSupabase() {
   return createAdminClient(
@@ -44,9 +58,434 @@ async function getCallerAuthContext() {
   }
 }
 
+/**
+ * Guarda el catálogo configurable de Áreas Clínicas de Auditoría en `institutions.settings_json.audit_areas`
+ * (sin modificar los módulos ni parámetros existentes de la institución).
+ */
+export async function saveInstitutionAuditAreas(params: {
+  institutionId: string
+  areas: AuditArea[]
+}) {
+  const caller = await getCallerAuthContext()
+  if (!caller) return { success: false, error: 'Sesión no válida.' }
+
+  if (!caller.hasPerm('audit.assign') && !caller.hasPerm('requests.edit') && !caller.hasPerm('documental.deliver')) {
+    return { success: false, error: 'No tienes permisos para administrar las áreas de auditoría.' }
+  }
+
+  if (!caller.isSuperAdmin && caller.institutionId !== params.institutionId) {
+    return { success: false, error: 'Sin acceso a esta institución.' }
+  }
+
+  const admin = getAdminSupabase()
+  const { data: instRow, error: fetchErr } = await admin
+    .from('institutions')
+    .select('id, settings_json')
+    .eq('id', params.institutionId)
+    .single()
+
+  if (fetchErr || !instRow) {
+    return { success: false, error: 'Institución no encontrada.' }
+  }
+
+  const seenIds = new Set<string>()
+  const sanitizedAreas: AuditArea[] = []
+  for (const raw of params.areas || []) {
+    const name = String(raw?.name || '').trim()
+    if (!name) continue
+    let id = String(raw?.id || '').trim() || slugifyAuditAreaId(name)
+    let suffix = 2
+    while (seenIds.has(id)) {
+      id = `${slugifyAuditAreaId(name)}_${suffix++}`
+    }
+    seenIds.add(id)
+    sanitizedAreas.push({
+      id,
+      name,
+      active: typeof raw.active === 'boolean' ? raw.active : true,
+      memberIds: Array.isArray(raw.memberIds) ? Array.from(new Set(raw.memberIds.map(String).filter(Boolean))) : [],
+    })
+  }
+
+  const currentSettings =
+    instRow.settings_json && typeof instRow.settings_json === 'object' ? instRow.settings_json : {}
+
+  const nextSettings = {
+    ...currentSettings,
+    audit_areas: sanitizedAreas,
+  }
+
+  const { error: updateErr } = await admin
+    .from('institutions')
+    .update({ settings_json: nextSettings })
+    .eq('id', instRow.id)
+
+  if (updateErr) {
+    console.error('saveInstitutionAuditAreas error:', updateErr)
+    return { success: false, error: 'No se pudieron guardar las áreas de auditoría.' }
+  }
+
+  revalidatePath('/admin/audit')
+  revalidatePath('/admin/requests')
+  revalidatePath('/admin/settings')
+
+  return { success: true, areas: sanitizedAreas }
+}
+
+/**
+ * Asigna una solicitud a un ÁREA responsable (UCI, Urgencias, Admisiones, Hospitalización 2° Piso, etc.)
+ * y opcionalmente aplica la curaduría de documentos confirmados por Gestión Documental
+ * para que el Auditor vea únicamente los documentos que realmente requiere el paciente.
+ */
+export async function assignRequestToAuditArea(params: {
+  requestId: string
+  areaId: string
+  selectedDocuments?: string[]
+  notes?: string
+}) {
+  const caller = await getCallerAuthContext()
+  if (!caller) return { success: false, error: 'Sesión no válida.' }
+
+  if (!caller.hasPerm('audit.assign') && !caller.hasPerm('requests.edit') && !caller.hasPerm('documental.deliver')) {
+    return { success: false, error: 'No tienes permisos para asignar solicitudes a Auditoría.' }
+  }
+
+  if (!params.areaId) {
+    return { success: false, error: 'Debes seleccionar el Área responsable.' }
+  }
+
+  const admin = getAdminSupabase()
+  const { data: reqRow } = await admin
+    .from('requests')
+    .select('id, institution_id, status, radicado, patient_data_json')
+    .eq('id', params.requestId)
+    .single()
+
+  if (!reqRow) return { success: false, error: 'Solicitud no encontrada.' }
+  if (!caller.isSuperAdmin && caller.institutionId !== reqRow.institution_id) {
+    return { success: false, error: 'Sin acceso a esta institución.' }
+  }
+
+  const { data: instRow } = await admin
+    .from('institutions')
+    .select('settings_json')
+    .eq('id', reqRow.institution_id)
+    .single()
+
+  const areas = resolveInstitutionAuditAreas((instRow as any)?.settings_json)
+  const targetArea = areas.find(a => a.id === params.areaId && a.active)
+  if (!targetArea) {
+    return { success: false, error: 'El área seleccionada no existe o se encuentra inactiva.' }
+  }
+
+  const nowIso = new Date().toISOString()
+  const currentJson =
+    reqRow.patient_data_json && typeof reqRow.patient_data_json === 'object'
+      ? { ...(reqRow.patient_data_json as Record<string, any>) }
+      : {}
+
+  const historyLines: string[] = []
+  if (params.notes?.trim()) {
+    historyLines.push(`Nota de remisión: ${params.notes.trim()}`)
+  }
+
+  // Aplicar curaduría de documentos si Gestión Documental los ajustó al asignar
+  if (Array.isArray(params.selectedDocuments)) {
+    const existingDocs = extractRequestedDocuments(currentJson)
+    if (params.selectedDocuments.filter(s => String(s || '').trim()).length === 0 && existingDocs.length > 0) {
+      return {
+        success: false,
+        error: 'Debes mantener marcado al menos un documento clínico para enviar a Auditoría.',
+      }
+    }
+
+    const curated = applyDocumentCuration({
+      existingItems: existingDocs,
+      selectedLabels: params.selectedDocuments,
+      curatedById: caller.userId,
+      curatedByName: caller.fullName,
+      nowIso,
+    })
+
+    if (curated.items.length > 0) {
+      currentJson[REQUESTED_DOCUMENTS_JSON_KEY] = curated.items
+      currentJson[DOCUMENTS_CURATION_META_JSON_KEY] = curated.meta
+
+      if (curated.confirmedLabels.length > 0) {
+        historyLines.push(`Documentos solicitados al área: ${curated.confirmedLabels.join(', ')}`)
+      }
+      if (curated.excludedLabels.length > 0) {
+        historyLines.push(`Descartados por Gestión Documental (no aplican): ${curated.excludedLabels.join(', ')}`)
+      }
+      if (curated.addedLabels.length > 0) {
+        historyLines.push(`Agregados por Gestión Documental: ${curated.addedLabels.join(', ')}`)
+      }
+    }
+  }
+
+  const areaAssignment: AuditAreaAssignment = {
+    areaId: targetArea.id,
+    areaName: targetArea.name,
+    assignedAt: nowIso,
+    assignedById: caller.userId,
+    assignedByName: caller.fullName,
+    takenById: null,
+    takenByName: null,
+    takenAt: null,
+    notes: params.notes?.trim() || null,
+  }
+  currentJson[AUDIT_ASSIGNMENT_JSON_KEY] = areaAssignment
+
+  const nextStatus =
+    reqRow.status === 'partial_delivery'
+      ? 'partial_delivery'
+      : reqRow.status === 'received' || reqRow.status === 'responded' || reqRow.status === 'closed'
+      ? 'processing'
+      : reqRow.status
+
+  const { error: updateErr } = await admin
+    .from('requests')
+    .update({
+      audit_status: 'in_audit',
+      assigned_auditor_id: null,
+      audit_assigned_at: nowIso,
+      audit_decided_at: null,
+      audit_decision_notes: null,
+      audit_authorized_scope: null,
+      patient_data_json: currentJson,
+      status: nextStatus,
+      ...(nextStatus !== 'partial_delivery' ? { delivered_at: null } : {}),
+      updated_at: nowIso,
+    })
+    .eq('id', reqRow.id)
+
+  if (updateErr) {
+    console.error('assignRequestToAuditArea error:', updateErr)
+    return {
+      success: false,
+      error: 'No se pudo asignar la solicitud al área seleccionada.',
+    }
+  }
+
+  await admin.from('request_history').insert({
+    request_id: reqRow.id,
+    action: `Asignada a Área de Auditoría: ${targetArea.name}`,
+    from_status: reqRow.status,
+    to_status: nextStatus,
+    user_id: caller.userId,
+    comment:
+      historyLines.join('\n') ||
+      `Remitida al área ${targetArea.name} por ${caller.fullName} para toma y dictamen de auditoría.`,
+  })
+
+  revalidatePath(`/admin/requests/${reqRow.id}`)
+  revalidatePath('/admin/requests')
+  revalidatePath('/admin/audit')
+  revalidatePath('/admin/reports')
+
+  return { success: true }
+}
+
+/**
+ * Permite a Gestión Documental modificar los documentos seleccionados por el paciente
+ * (desmarcar documentos que no existen o agregar faltantes) en cualquier momento,
+ * preservando intacta la selección original del paciente para auditoría legal.
+ */
+export async function updateRequestDocumentsCuration(params: {
+  requestId: string
+  selectedDocuments: string[]
+  notes?: string
+}) {
+  const caller = await getCallerAuthContext()
+  if (!caller) return { success: false, error: 'Sesión no válida.' }
+
+  if (!caller.hasPerm('audit.assign') && !caller.hasPerm('requests.edit') && !caller.hasPerm('documental.deliver')) {
+    return { success: false, error: 'No tienes permisos para modificar los documentos solicitados.' }
+  }
+
+  const cleanList = (params.selectedDocuments || []).map(s => String(s || '').trim()).filter(Boolean)
+  if (cleanList.length === 0) {
+    return { success: false, error: 'Debes seleccionar al menos un documento clínico.' }
+  }
+
+  const admin = getAdminSupabase()
+  const { data: reqRow } = await admin
+    .from('requests')
+    .select('id, institution_id, status, patient_data_json')
+    .eq('id', params.requestId)
+    .single()
+
+  if (!reqRow) return { success: false, error: 'Solicitud no encontrada.' }
+  if (!caller.isSuperAdmin && caller.institutionId !== reqRow.institution_id) {
+    return { success: false, error: 'Sin acceso a esta institución.' }
+  }
+
+  const nowIso = new Date().toISOString()
+  const currentJson =
+    reqRow.patient_data_json && typeof reqRow.patient_data_json === 'object'
+      ? { ...(reqRow.patient_data_json as Record<string, any>) }
+      : {}
+
+  const existingDocs = extractRequestedDocuments(currentJson)
+  const curated = applyDocumentCuration({
+    existingItems: existingDocs,
+    selectedLabels: cleanList,
+    curatedById: caller.userId,
+    curatedByName: caller.fullName,
+    nowIso,
+  })
+
+  currentJson[REQUESTED_DOCUMENTS_JSON_KEY] = curated.items
+  currentJson[DOCUMENTS_CURATION_META_JSON_KEY] = curated.meta
+
+  const { error: updateErr } = await admin
+    .from('requests')
+    .update({
+      patient_data_json: currentJson,
+      updated_at: nowIso,
+    })
+    .eq('id', reqRow.id)
+
+  if (updateErr) {
+    console.error('updateRequestDocumentsCuration error:', updateErr)
+    return { success: false, error: 'No se pudieron actualizar los documentos solicitados.' }
+  }
+
+  const lines: string[] = [
+    `Documentos confirmados para auditoría: ${curated.confirmedLabels.join(', ')}`,
+  ]
+  if (curated.excludedLabels.length > 0) {
+    lines.push(`Descartados (no aplican): ${curated.excludedLabels.join(', ')}`)
+  }
+  if (curated.addedLabels.length > 0) {
+    lines.push(`Agregados por Gestión Documental: ${curated.addedLabels.join(', ')}`)
+  }
+  if (params.notes?.trim()) {
+    lines.push(`Observación: ${params.notes.trim()}`)
+  }
+
+  await admin.from('request_history').insert({
+    request_id: reqRow.id,
+    action: 'Documentos clínicos ajustados por Gestión Documental',
+    from_status: reqRow.status,
+    to_status: reqRow.status,
+    user_id: caller.userId,
+    comment: lines.join('\n'),
+  })
+
+  revalidatePath(`/admin/requests/${reqRow.id}`)
+  revalidatePath('/admin/requests')
+  revalidatePath('/admin/audit')
+
+  return { success: true }
+}
+
+/**
+ * Permite a un Auditor del área TOMAR la solicitud asignada a un Área Clínica,
+ * dejando registrado su usuario exacto en `assigned_auditor_id`, `_audit_assignment`
+ * y en el historial (`request_history`).
+ */
+export async function claimAuditRequest(params: { requestId: string }) {
+  const caller = await getCallerAuthContext()
+  if (!caller) return { success: false, error: 'Sesión no válida.' }
+
+  const canAudit =
+    caller.hasPerm('audit.decide') ||
+    caller.roleName === 'Auditor' ||
+    caller.isSuperAdmin ||
+    caller.isInstAdmin
+
+  if (!canAudit) {
+    return { success: false, error: 'No tienes permisos de Auditoría para tomar esta solicitud.' }
+  }
+
+  const admin = getAdminSupabase()
+  const { data: reqRow } = await admin
+    .from('requests')
+    .select('id, institution_id, status, audit_status, assigned_auditor_id, patient_data_json')
+    .eq('id', params.requestId)
+    .single()
+
+  if (!reqRow) return { success: false, error: 'Solicitud no encontrada.' }
+  if (!caller.isSuperAdmin && caller.institutionId !== reqRow.institution_id) {
+    return { success: false, error: 'Sin acceso a esta institución.' }
+  }
+
+  if (reqRow.assigned_auditor_id === caller.userId) {
+    return { success: true, alreadyClaimedByMe: true }
+  }
+
+  const nowIso = new Date().toISOString()
+  const currentJson =
+    reqRow.patient_data_json && typeof reqRow.patient_data_json === 'object'
+      ? { ...(reqRow.patient_data_json as Record<string, any>) }
+      : {}
+
+  const existingArea = extractAuditAreaAssignment(currentJson)
+  const prevAuditorName = existingArea?.takenByName || null
+
+  if (existingArea) {
+    currentJson[AUDIT_ASSIGNMENT_JSON_KEY] = {
+      ...existingArea,
+      takenById: caller.userId,
+      takenByName: caller.fullName,
+      takenAt: nowIso,
+    }
+  }
+
+  const currentAuditStatus = normalizeAuditStatus(reqRow.audit_status)
+  const nextAuditStatus =
+    currentAuditStatus === 'not_required' || currentAuditStatus === 'pending_assignment'
+      ? 'in_audit'
+      : currentAuditStatus
+  const nextStatus = reqRow.status === 'received' ? 'processing' : reqRow.status
+
+  const { error: updateErr } = await admin
+    .from('requests')
+    .update({
+      assigned_auditor_id: caller.userId,
+      audit_status: nextAuditStatus,
+      status: nextStatus,
+      patient_data_json: currentJson,
+      updated_at: nowIso,
+    })
+    .eq('id', reqRow.id)
+
+  if (updateErr) {
+    console.error('claimAuditRequest error:', updateErr)
+    return { success: false, error: 'No se pudo tomar la solicitud.' }
+  }
+
+  const areaTag = existingArea?.areaName ? ` · Área: ${existingArea.areaName}` : ''
+  const commentText = prevAuditorName
+    ? `Relevo de auditoría (anterior: ${prevAuditorName}). ${caller.fullName} asumió la revisión${existingArea?.areaName ? ` del área ${existingArea.areaName}` : ''}.`
+    : `${caller.fullName} tomó la solicitud${existingArea?.areaName ? ` asignada al área ${existingArea.areaName}` : ''} para revisión y dictamen.`
+
+  await admin.from('request_history').insert({
+    request_id: reqRow.id,
+    action: `Solicitud tomada por Auditor (${caller.fullName})${areaTag}`,
+    from_status: reqRow.status,
+    to_status: nextStatus,
+    user_id: caller.userId,
+    comment: commentText,
+  })
+
+  revalidatePath(`/admin/requests/${reqRow.id}`)
+  revalidatePath('/admin/requests')
+  revalidatePath('/admin/audit')
+  revalidatePath('/admin/reports')
+
+  return { success: true }
+}
+
+/**
+ * Asignación directa a un Auditor específico (retrocompatible para instituciones sin áreas
+ * configuradas, con soporte opcional de curaduría de documentos).
+ */
 export async function assignRequestToAuditor(params: {
   requestId: string
   auditorId: string
+  selectedDocuments?: string[]
   notes?: string
 }) {
   const caller = await getCallerAuthContext()
@@ -64,7 +503,7 @@ export async function assignRequestToAuditor(params: {
   const [{ data: reqRow }, { data: auditorRow }] = await Promise.all([
     admin
       .from('requests')
-      .select('id, institution_id, status, radicado')
+      .select('id, institution_id, status, radicado, patient_data_json')
       .eq('id', params.requestId)
       .single(),
     admin
@@ -102,6 +541,40 @@ export async function assignRequestToAuditor(params: {
       : reqRow.status
   const nowIso = new Date().toISOString()
 
+  const currentJson =
+    reqRow.patient_data_json && typeof reqRow.patient_data_json === 'object'
+      ? { ...(reqRow.patient_data_json as Record<string, any>) }
+      : {}
+  const historyLines: string[] = []
+  if (params.notes?.trim()) historyLines.push(params.notes.trim())
+
+  if (Array.isArray(params.selectedDocuments)) {
+    const existingDocs = extractRequestedDocuments(currentJson)
+    if (params.selectedDocuments.filter(s => String(s || '').trim()).length === 0 && existingDocs.length > 0) {
+      return {
+        success: false,
+        error: 'Debes mantener marcado al menos un documento clínico para enviar a Auditoría.',
+      }
+    }
+    const curated = applyDocumentCuration({
+      existingItems: existingDocs,
+      selectedLabels: params.selectedDocuments,
+      curatedById: caller.userId,
+      curatedByName: caller.fullName,
+      nowIso,
+    })
+    if (curated.items.length > 0) {
+      currentJson[REQUESTED_DOCUMENTS_JSON_KEY] = curated.items
+      currentJson[DOCUMENTS_CURATION_META_JSON_KEY] = curated.meta
+      if (curated.confirmedLabels.length > 0) {
+        historyLines.push(`Documentos a auditar: ${curated.confirmedLabels.join(', ')}`)
+      }
+      if (curated.excludedLabels.length > 0) {
+        historyLines.push(`Descartados por Gestión Documental: ${curated.excludedLabels.join(', ')}`)
+      }
+    }
+  }
+
   const { error: updateErr } = await admin
     .from('requests')
     .update({
@@ -111,6 +584,7 @@ export async function assignRequestToAuditor(params: {
       audit_decided_at: null,
       audit_decision_notes: null,
       audit_authorized_scope: null,
+      patient_data_json: currentJson,
       status: nextStatus,
       ...(nextStatus !== 'partial_delivery' ? { delivered_at: null } : {}),
       updated_at: nowIso,
@@ -131,7 +605,7 @@ export async function assignRequestToAuditor(params: {
     from_status: reqRow.status,
     to_status: nextStatus,
     user_id: caller.userId,
-    comment: params.notes?.trim() || `Remitida a ${auditorName} para revisión y autorización de entrega.`,
+    comment: historyLines.join('\n') || `Remitida a ${auditorName} para revisión y autorización de entrega.`,
   })
 
   revalidatePath(`/admin/requests/${reqRow.id}`)
@@ -145,10 +619,11 @@ export async function assignRequestToAuditor(params: {
 /**
  * Permite a Gestión Documental / Admin devolver un expediente ya dictaminado
  * (Aprobado Total, Aprobado Parcial o Negado) de vuelta a Auditoría Médica/Legal
- * por anomalía en documentos, objeción a negativa errónea o llegada de documentos faltantes.
+ * por Área (ej. UCI / Urgencias) o a un Auditor específico.
  */
 export async function returnRequestToAuditor(params: {
   requestId: string
+  areaId?: string
   auditorId?: string
   reason: string
 }) {
@@ -170,7 +645,7 @@ export async function returnRequestToAuditor(params: {
   const admin = getAdminSupabase()
   const { data: reqRowRaw, error: reqFetchErr } = await admin
     .from('requests')
-    .select('id, institution_id, status, radicado, audit_status, assigned_auditor_id, audit_return_count')
+    .select('id, institution_id, status, radicado, audit_status, assigned_auditor_id, audit_return_count, patient_data_json')
     .eq('id', params.requestId)
     .single()
 
@@ -187,9 +662,88 @@ export async function returnRequestToAuditor(params: {
     return { success: false, error: 'Sin acceso a esta institución.' }
   }
 
+  const nowIso = new Date().toISOString()
+  const currentJson =
+    reqRow.patient_data_json && typeof reqRow.patient_data_json === 'object'
+      ? { ...(reqRow.patient_data_json as Record<string, any>) }
+      : {}
+  const prevAuditStatus = normalizeAuditStatus(reqRow.audit_status)
+  const prevAuditLabel = AUDIT_STATUS_META[prevAuditStatus].label
+  const nextStatus = reqRow.status === 'partial_delivery' ? 'partial_delivery' : 'processing'
+
+  // Modo 1: Devolución por Área Clínica
+  if (params.areaId) {
+    const { data: instRow } = await admin
+      .from('institutions')
+      .select('settings_json')
+      .eq('id', reqRow.institution_id)
+      .single()
+    const areas = resolveInstitutionAuditAreas((instRow as any)?.settings_json)
+    const targetArea = areas.find(a => a.id === params.areaId && a.active)
+    if (!targetArea) {
+      return { success: false, error: 'El área seleccionada para devolución no existe o está inactiva.' }
+    }
+
+    currentJson[AUDIT_ASSIGNMENT_JSON_KEY] = {
+      areaId: targetArea.id,
+      areaName: targetArea.name,
+      assignedAt: nowIso,
+      assignedById: caller.userId,
+      assignedByName: caller.fullName,
+      takenById: null,
+      takenByName: null,
+      takenAt: null,
+      notes: trimmedReason,
+    } satisfies AuditAreaAssignment
+
+    const { error: updateErr } = await admin
+      .from('requests')
+      .update({
+        audit_status: 'returned_to_audit',
+        assigned_auditor_id: null,
+        audit_assigned_at: nowIso,
+        audit_decided_at: null,
+        audit_return_reason: trimmedReason,
+        audit_returned_at: nowIso,
+        audit_returned_by: caller.userId,
+        audit_return_count: Number(reqRow.audit_return_count || 0) + 1,
+        audit_previous_status: prevAuditStatus,
+        patient_data_json: currentJson,
+        status: nextStatus,
+        ...(nextStatus !== 'partial_delivery' ? { delivered_at: null } : {}),
+        updated_at: nowIso,
+      })
+      .eq('id', reqRow.id)
+
+    if (updateErr) {
+      console.error('returnRequestToAuditor (area) error:', updateErr)
+      return {
+        success: false,
+        error: 'No se pudo devolver el expediente al área de Auditoría.',
+      }
+    }
+
+    await admin.from('request_history').insert({
+      request_id: reqRow.id,
+      action: `Devuelta a Auditoría por Gestión Documental (Área: ${targetArea.name})`,
+      from_status: reqRow.status,
+      to_status: nextStatus,
+      user_id: caller.userId,
+      comment: `[Dictamen anterior: ${prevAuditLabel}]\nMotivo de devolución: ${trimmedReason}`,
+    })
+
+    revalidatePath(`/admin/requests/${reqRow.id}`)
+    revalidatePath('/admin/requests')
+    revalidatePath('/admin/audit')
+    revalidatePath('/admin/reports')
+
+    return { success: true }
+  }
+
+  // Modo 2: Devolución a un Auditor específico (retrocompatible)
   const targetAuditorId = params.auditorId || reqRow.assigned_auditor_id
   if (!targetAuditorId) {
-    return { success: false, error: 'Debes seleccionar el Auditor al cual devolver el expediente.' }
+    return { success: false, error: 'Debes seleccionar el Área o Auditor al cual devolver el expediente.' }
   }
 
   const { data: auditorRow } = await admin
@@ -214,10 +768,6 @@ export async function returnRequestToAuditor(params: {
   }
 
   const auditorName = auditorRow.full_name || auditorRow.email || 'Auditor'
-  const prevAuditStatus = normalizeAuditStatus(reqRow.audit_status)
-  const prevAuditLabel = AUDIT_STATUS_META[prevAuditStatus].label
-  const nextStatus = reqRow.status === 'partial_delivery' ? 'partial_delivery' : 'processing'
-  const nowIso = new Date().toISOString()
 
   const { error: updateErr } = await admin
     .from('requests')
@@ -275,7 +825,7 @@ export async function submitAuditDecision(params: {
   const admin = getAdminSupabase()
   const { data: reqRow } = await admin
     .from('requests')
-    .select('id, institution_id, status, radicado, patient_email, assigned_auditor_id')
+    .select('id, institution_id, status, radicado, patient_email, assigned_auditor_id, patient_data_json')
     .eq('id', params.requestId)
     .single()
 
@@ -311,14 +861,30 @@ export async function submitAuditDecision(params: {
   const shouldNotifyDenial = params.decision === 'denied' && Boolean(params.notifyPatientOnDeny)
   const nextStatus = shouldNotifyDenial ? 'responded' : reqRow.status === 'received' ? 'processing' : reqRow.status
 
+  const currentJson =
+    reqRow.patient_data_json && typeof reqRow.patient_data_json === 'object'
+      ? { ...(reqRow.patient_data_json as Record<string, any>) }
+      : {}
+  const existingArea = extractAuditAreaAssignment(currentJson)
+  if (existingArea) {
+    currentJson[AUDIT_ASSIGNMENT_JSON_KEY] = {
+      ...existingArea,
+      takenById: caller.userId,
+      takenByName: caller.fullName,
+      takenAt: existingArea.takenAt || nowIso,
+    }
+  }
+
   const { error: updateErr } = await admin
     .from('requests')
     .update({
       audit_status: params.decision,
-      assigned_auditor_id: reqRow.assigned_auditor_id || caller.userId,
+      // Registra SIEMPRE el usuario exacto del auditor que dictamina/toma la solicitud
+      assigned_auditor_id: caller.userId,
       audit_decided_at: nowIso,
       audit_decision_notes: trimmedNotes || null,
       audit_authorized_scope: params.decision === 'approved_partial' ? trimmedScope : null,
+      patient_data_json: currentJson,
       status: nextStatus,
       updated_at: nowIso,
     })
@@ -330,6 +896,7 @@ export async function submitAuditDecision(params: {
   }
 
   const meta = AUDIT_STATUS_META[params.decision]
+  const areaSuffix = existingArea?.areaName ? ` · Área: ${existingArea.areaName}` : ''
   const historyCommentParts: string[] = []
   if (params.decision === 'approved_partial' && trimmedScope) {
     historyCommentParts.push(`Alcance autorizado: ${trimmedScope}`)
@@ -343,7 +910,7 @@ export async function submitAuditDecision(params: {
 
   await admin.from('request_history').insert({
     request_id: reqRow.id,
-    action: `Dictamen de Auditoría: ${meta.label}`,
+    action: `Dictamen de Auditoría: ${meta.label}${areaSuffix}`,
     from_status: reqRow.status,
     to_status: nextStatus,
     user_id: caller.userId,

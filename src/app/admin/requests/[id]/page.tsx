@@ -24,7 +24,6 @@ import {
   MessageCircle,
   ExternalLink,
   Flame,
-  ClipboardList,
 } from 'lucide-react'
 import Link from 'next/link'
 import { headers } from 'next/headers'
@@ -37,6 +36,7 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { StatusManagementForm } from '@/components/admin/status-management-form'
 import { RequestAttachmentsViewer } from '@/components/admin/request-attachments-viewer'
 import { ClinicalAuditPanel, type AuditorCandidate } from '@/components/admin/clinical-audit-panel'
+import { RequestedDocumentsCard } from '@/components/admin/requested-documents-card'
 import { CopyButton } from '@/components/admin/copy-button'
 import { getBranches } from '@/app/admin/requests/branches-actions'
 import { resolveInstitutionModules, resolveModuleSettings } from '@/lib/modules'
@@ -54,7 +54,14 @@ import {
   type DeliveryLinkRecord,
 } from '@/lib/clinical-audit'
 import { createSecureDeliveryLink, downloadMinioObjectBuffer } from '@/lib/delivery-links'
-import { extractRequestedDocuments, isRequestedDocumentsLabelKey } from '@/lib/requested-documents'
+import {
+  DEFAULT_CLINICAL_DOCUMENT_OPTIONS,
+  extractDocumentCurationMeta,
+  extractRequestedDocuments,
+  isRequestedDocumentsLabelKey,
+} from '@/lib/requested-documents'
+import { extractAuditAreaAssignment, resolveInstitutionAuditAreas } from '@/lib/audit-areas'
+import { parseTemplate } from '@/lib/form-template'
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -160,7 +167,11 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
   let deliveryLinks: DeliveryLinkRecord[] = []
   let canAssignAudit = false
   let canDecideAudit = false
+  let currentAuthUserId: string | null = null
+  let documentCatalogOptions: string[] = [...DEFAULT_CLINICAL_DOCUMENT_OPTIONS]
   let appOrigin = process.env.NEXT_PUBLIC_APP_URL || 'https://salud360.sinuhub.com'
+
+  const institutionAuditAreas = resolveInstitutionAuditAreas((institutionResult.data as any)?.settings_json)
 
   if (instModules.clinical_history_audit || instModules.hybrid_delivery) {
     try {
@@ -174,8 +185,9 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
 
     const sbUser = await createClient()
     const { data: { user: authUser } } = await sbUser.auth.getUser()
+    currentAuthUserId = authUser?.id || null
 
-    const [callerProfileRes, instUsersRes, linksRes] = await Promise.all([
+    const [callerProfileRes, instUsersRes, linksRes, formTplRes] = await Promise.all([
       authUser
         ? supabaseAdmin.from('users').select('id, roles(name, permissions)').eq('id', authUser.id).single()
         : Promise.resolve({ data: null }),
@@ -192,7 +204,24 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
         .select('*')
         .eq('request_id', requestRaw.id)
         .order('created_at', { ascending: false }),
+      supabaseAdmin
+        .from('form_templates')
+        .select('fields_json')
+        .eq('institution_id', requestRaw.institution_id)
+        .single(),
     ])
+
+    if (formTplRes.data?.fields_json) {
+      const parsedTpl = parseTemplate(formTplRes.data.fields_json)
+      const mainChk = parsedTpl.fields.find(f => f.type === 'checkbox_group' && Array.isArray(f.options))
+      const rtChk = parsedTpl.requestTypes
+        .flatMap(rt => rt.conditionalFields || [])
+        .find(cf => cf.type === 'checkbox_group' && Array.isArray(cf.options))
+      const foundOpts = (mainChk?.options || rtChk?.options || []).map(o => o.trim()).filter(Boolean)
+      if (foundOpts.length > 0) {
+        documentCatalogOptions = foundOpts
+      }
+    }
 
     const callerRoleName = (callerProfileRes.data as any)?.roles?.name || ''
     const callerPerms: string[] = (callerProfileRes.data as any)?.roles?.permissions || []
@@ -262,6 +291,8 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
   const canal           = (request.canal === 'presencial' || json['canal'] === 'presencial') ? 'presencial' : 'online'
 
   const requestedDocuments = extractRequestedDocuments(json)
+  const documentsCurationMeta = extractDocumentCurationMeta(json)
+  const areaAssignment = extractAuditAreaAssignment(json)
 
   const otherDynamicFields = Object.entries(json).filter(([key, val]) => {
     if (key.startsWith('_')) return false
@@ -795,46 +826,16 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
                   </div>
                 )}
 
-                {/* Requested Clinical Documents Checklist (Part 1 — ready for Part 2 per-item audit) */}
+                {/* Requested Clinical Documents Checklist (Interactive Curation + Auditor View) */}
                 {requestedDocuments.length > 0 && (
-                  <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-4 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <div className="w-7 h-7 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0">
-                          <ClipboardList className="h-3.5 w-3.5" />
-                        </div>
-                        <div>
-                          <p className="text-xs font-bold uppercase tracking-wider text-indigo-900">
-                            Documentos Solicitados por el Paciente
-                          </p>
-                          <p className="text-[11px] text-indigo-700/80">
-                            Selección registrada desde el portal al momento de radicar
-                          </p>
-                        </div>
-                      </div>
-                      <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-indigo-100 text-indigo-800 border border-indigo-200">
-                        {requestedDocuments.length} documento{requestedDocuments.length !== 1 ? 's' : ''}
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {requestedDocuments.map((doc) => (
-                        <div
-                          key={doc.id}
-                          className="flex items-center gap-2.5 rounded-lg bg-white border border-indigo-100 px-3 py-2 shadow-sm"
-                        >
-                          <CheckCircle2 className="h-4 w-4 text-indigo-600 shrink-0" />
-                          <span className="text-xs font-semibold text-slate-800 leading-snug flex-1">
-                            {doc.label}
-                          </span>
-                          {doc.isCustom && (
-                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 shrink-0">
-                              Otro
-                            </span>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
+                  <RequestedDocumentsCard
+                    requestId={request.id}
+                    items={requestedDocuments}
+                    curationMeta={documentsCurationMeta}
+                    assignedAreaName={areaAssignment?.areaName || null}
+                    canEditDocuments={canAssignAudit}
+                    catalogOptions={documentCatalogOptions}
+                  />
                 )}
 
                 {/* Main Request Detail Highlight */}
@@ -939,6 +940,8 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
             {isClinicalAuditTarget && (
               <ClinicalAuditPanel
                 requestId={request.id}
+                institutionId={request.institution_id}
+                currentUserId={currentAuthUserId}
                 requestStatus={request.status}
                 auditStatus={currentAuditStatus}
                 assignedAuditorId={(requestRaw as any).assigned_auditor_id || null}
@@ -947,6 +950,10 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
                     ? (userMap[(requestRaw as any).assigned_auditor_id] || 'Auditor')
                     : null
                 }
+                auditAreas={institutionAuditAreas}
+                areaAssignment={areaAssignment}
+                requestedDocuments={requestedDocuments}
+                documentCatalogOptions={documentCatalogOptions}
                 auditDecisionNotes={(requestRaw as any).audit_decision_notes || null}
                 auditAuthorizedScope={(requestRaw as any).audit_authorized_scope || null}
                 auditAssignedAt={(requestRaw as any).audit_assigned_at || null}
