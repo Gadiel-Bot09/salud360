@@ -45,6 +45,7 @@ import {
   evaluateHybridDelivery,
   validateDocumentalDelivery,
   isClinicalHistoryAuditTarget,
+  isDedicatedAuditorView,
   filterEligibleAuditors,
   normalizeDeliveryChannel,
   detectLatestDeliveryChannel,
@@ -167,6 +168,7 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
   let deliveryLinks: DeliveryLinkRecord[] = []
   let canAssignAudit = false
   let canDecideAudit = false
+  let isAuditorOnlyView = false
   let currentAuthUserId: string | null = null
   let documentCatalogOptions: string[] = [...DEFAULT_CLINICAL_DOCUMENT_OPTIONS]
   let appOrigin = process.env.NEXT_PUBLIC_APP_URL || 'https://salud360.sinuhub.com'
@@ -226,6 +228,7 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
     const callerRoleName = (callerProfileRes.data as any)?.roles?.name || ''
     const callerPerms: string[] = (callerProfileRes.data as any)?.roles?.permissions || []
     const isAdminCaller = callerRoleName === 'Super Admin' || callerRoleName === 'Admin Institución' || callerPerms.includes('*')
+    isAuditorOnlyView = isDedicatedAuditorView(callerRoleName, callerPerms)
     canAssignAudit = isAdminCaller || callerPerms.includes('audit.assign') || callerPerms.includes('requests.edit') || callerPerms.includes('documental.deliver')
     canDecideAudit =
       isAdminCaller ||
@@ -260,9 +263,13 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
   })
   const bucketName = process.env.MINIO_BUCKET_NAME!
 
-  // Generate signed URLs from MinIO (with inline response headers so PDFs & images preview cleanly inside the modal)
+  // Generate signed URLs from MinIO (skip patient attachments for dedicated Auditor view for privacy & performance)
+  const attachmentsToSign = isAuditorOnlyView
+    ? (request.request_attachments || []).filter((att: any) => String(att.file_path || '').includes('/admin/'))
+    : (request.request_attachments || [])
+
   const attachmentsWithUrls = await Promise.all(
-    (request.request_attachments || []).map(async (att: any) => {
+    attachmentsToSign.map(async (att: any) => {
       try {
         const isPdf = att.file_type === 'application/pdf' || att.file_name?.toLowerCase().endsWith('.pdf')
         const url = await getSignedUrl(s3, new GetObjectCommand({
@@ -298,7 +305,12 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
     if (key.startsWith('_')) return false
     if (EXCLUDED_DYNAMIC_KEYS.has(key)) return false
     if (requestedDocuments.length > 0 && isRequestedDocumentsLabelKey(key)) return false
-    return val !== null && val !== undefined && typeof val !== 'object' && String(val).trim() !== ''
+    if (val === null || val === undefined || typeof val === 'object') return false
+    const strVal = String(val).trim()
+    if (strVal === '') return false
+    // En vista limpia de Auditor, ocultar placeholders de firma adjunta (no ve adjuntos del paciente)
+    if (isAuditorOnlyView && strVal.includes('[Firma adjunta')) return false
+    return true
   })
 
   // SLA / waiting days calculation for open requests
@@ -388,6 +400,23 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
     const sbAdm = createAdminClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!)
     const sbRLS = await createClient()
     const { data: { user } } = await sbRLS.auth.getUser()
+
+    // Protección en servidor: un Auditor puro no puede despachar entregas ni modificar el estado de Gestión Documental
+    if (user?.id) {
+      const { data: actorProfile } = await sbAdm
+        .from('users')
+        .select('roles(name, permissions)')
+        .eq('id', user.id)
+        .single()
+      const actorRoleRaw = (actorProfile as any)?.roles
+      const actorRole = Array.isArray(actorRoleRaw) ? actorRoleRaw[0] : actorRoleRaw
+      if (isDedicatedAuditorView(actorRole?.name, actorRole?.permissions)) {
+        return {
+          success: false,
+          error: 'Tu rol de Auditor solo registra dictámenes de auditoría; la gestión de estado y envío al paciente corresponde a Gestión Documental.',
+        }
+      }
+    }
 
     const resendAttachments: Array<{ filename: string; content: Buffer }> = []
     const uploadedDescriptors: DeliveryFileDescriptor[] = []
@@ -729,7 +758,7 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
                   <User className="h-4 w-4 text-teal-600" />
                   <h2 className="text-sm font-bold text-slate-700 uppercase tracking-wider">Información del Paciente</h2>
                 </div>
-                {cleanPhone && (
+                {cleanPhone && !isAuditorOnlyView && (
                   <a
                     href={`https://wa.me/57${cleanPhone}`}
                     target="_blank"
@@ -834,6 +863,7 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
                     curationMeta={documentsCurationMeta}
                     assignedAreaName={areaAssignment?.areaName || null}
                     canEditDocuments={canAssignAudit}
+                    hideExcludedForAuditor={isAuditorOnlyView}
                     catalogOptions={documentCatalogOptions}
                   />
                 )}
@@ -976,69 +1006,96 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
                 auditors={auditorCandidates}
                 canAssign={canAssignAudit}
                 canDecide={canDecideAudit}
-                deliveryLinks={deliveryLinks}
+                deliveryLinks={isAuditorOnlyView ? [] : deliveryLinks}
                 appOrigin={appOrigin}
               />
             )}
 
-            {/* 4. Patient Documents with Built-in PDF/Image Modal Preview */}
-            <RequestAttachmentsViewer
-              title="Documentos del Paciente"
-              attachments={patientAttachments}
-              variant="patient"
-            />
+            {/* 4. Patient Documents (Hidden for dedicated Auditor role to keep workspace clean and focused on Gestão Doc. assignment) */}
+            {!isAuditorOnlyView && (
+              <RequestAttachmentsViewer
+                title="Documentos del Paciente"
+                attachments={patientAttachments}
+                variant="patient"
+              />
+            )}
 
-            {/* 5. Clinic Response Attachments */}
+            {/* 5. Clinic Response Attachments (Only renders if Gestión Documental uploaded files) */}
             <RequestAttachmentsViewer
-              title="Adjuntos de Respuesta (Clínica)"
+              title={isAuditorOnlyView ? 'Archivos Remitidos por Gestión Documental' : 'Adjuntos de Respuesta (Clínica)'}
               attachments={adminAttachments}
               variant="admin"
             />
           </div>
 
-          {/* RIGHT — Sticky Status Management + History */}
+          {/* RIGHT — Sticky Status Management (Gestión Documental/Admin only) + History */}
           <div className="space-y-6 lg:sticky lg:top-6">
 
-            {/* Status Management */}
-            <div className="bg-white rounded-2xl border border-teal-200 shadow-sm overflow-hidden">
-              <div className="px-6 py-4 bg-gradient-to-r from-teal-700 to-teal-900">
-                <h2 className="text-sm font-bold text-white uppercase tracking-wider">Gestión de Estado</h2>
-                <p className="text-teal-200 text-xs mt-0.5">
-                  {instModules.clinical_history_audit
-                    ? 'Notificación automática o registro por correo corporativo / presencial'
-                    : instModules.whatsapp
-                    ? 'El paciente será notificado por correo y WhatsApp al responder'
-                    : 'El paciente será notificado por correo electrónico al responder'}
-                </p>
+            {/* Status Management — Solo Gestión Documental / Admin (oculto para el rol Auditor puro) */}
+            {isAuditorOnlyView ? (
+              <div className="bg-white rounded-2xl border border-purple-200 shadow-sm overflow-hidden">
+                <div className="px-6 py-4 bg-gradient-to-r from-purple-800 to-indigo-900">
+                  <h2 className="text-sm font-bold text-white uppercase tracking-wider flex items-center gap-2">
+                    <ShieldCheck className="w-4 h-4 text-purple-200" />
+                    Vista de Auditoría
+                  </h2>
+                  <p className="text-purple-200 text-xs mt-0.5">
+                    Revisa los documentos confirmados y registra tu dictamen en el panel de Auditoría.
+                  </p>
+                </div>
+                <div className="px-6 py-4 space-y-2 text-xs text-slate-600">
+                  <p>
+                    Los soportes originales del solicitante y el despacho final al paciente son administrados exclusivamente por <strong>Gestión Documental</strong>.
+                  </p>
+                  <Link
+                    href="/admin/audit"
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-700 hover:text-indigo-900 hover:underline pt-1"
+                  >
+                    ← Volver a la Bandeja de Auditoría
+                  </Link>
+                </div>
               </div>
-              <div className="px-6 py-5">
-                <StatusManagementForm
-                  action={updateStatus}
-                  templates={templates}
-                  currentStatus={request.status}
-                  defaultService={servicio}
-                  enableAppointments={instModules.appointments}
-                  requestId={request.id}
-                  enableClinicalAudit={isClinicalAuditTarget}
-                  auditStatus={currentAuditStatus}
-                  auditAuthorizedScope={(requestRaw as any).audit_authorized_scope || null}
-                  auditDecisionNotes={(requestRaw as any).audit_decision_notes || null}
-                  existingPendingDocumentsNotes={(requestRaw as any).pending_documents_notes || null}
-                  enableHybridDelivery={instModules.hybrid_delivery}
-                  hybridThresholdMB={instModuleSettings.hybrid_threshold_mb}
-                  deliveryLinkExpiryDays={instModuleSettings.delivery_link_expiry_days}
-                  requestData={{
-                    patientName: fullName,
-                    radicado: request.radicado,
-                    institution: institutionName,
-                    institutionId: request.institution_id
-                  }}
-                  doctors={doctors}
-                  specialties={specialties}
-                  branches={branches}
-                />
+            ) : (
+              <div className="bg-white rounded-2xl border border-teal-200 shadow-sm overflow-hidden">
+                <div className="px-6 py-4 bg-gradient-to-r from-teal-700 to-teal-900">
+                  <h2 className="text-sm font-bold text-white uppercase tracking-wider">Gestión de Estado</h2>
+                  <p className="text-teal-200 text-xs mt-0.5">
+                    {instModules.clinical_history_audit
+                      ? 'Notificación automática o registro por correo corporativo / presencial'
+                      : instModules.whatsapp
+                      ? 'El paciente será notificado por correo y WhatsApp al responder'
+                      : 'El paciente será notificado por correo electrónico al responder'}
+                  </p>
+                </div>
+                <div className="px-6 py-5">
+                  <StatusManagementForm
+                    action={updateStatus}
+                    templates={templates}
+                    currentStatus={request.status}
+                    defaultService={servicio}
+                    enableAppointments={instModules.appointments}
+                    requestId={request.id}
+                    enableClinicalAudit={isClinicalAuditTarget}
+                    auditStatus={currentAuditStatus}
+                    auditAuthorizedScope={(requestRaw as any).audit_authorized_scope || null}
+                    auditDecisionNotes={(requestRaw as any).audit_decision_notes || null}
+                    existingPendingDocumentsNotes={(requestRaw as any).pending_documents_notes || null}
+                    enableHybridDelivery={instModules.hybrid_delivery}
+                    hybridThresholdMB={instModuleSettings.hybrid_threshold_mb}
+                    deliveryLinkExpiryDays={instModuleSettings.delivery_link_expiry_days}
+                    requestData={{
+                      patientName: fullName,
+                      radicado: request.radicado,
+                      institution: institutionName,
+                      institutionId: request.institution_id
+                    }}
+                    doctors={doctors}
+                    specialties={specialties}
+                    branches={branches}
+                  />
+                </div>
               </div>
-            </div>
+            )}
 
             {/* History Timeline */}
             <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">

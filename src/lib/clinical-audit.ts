@@ -416,6 +416,38 @@ export function validateDocumentalDelivery(params: {
   return { allowed: true, mode: 'direct_without_audit' }
 }
 
+/**
+ * Determina si un usuario pertenece exclusivamente al rol de Auditoría (sin permisos
+ * administrativos ni de Gestión Documental / entrega al paciente).
+ * Permite renderizar una vista limpia para el Auditor enfocada únicamente en lo remitido
+ * por Gestión Documental para auditar, ocultando adjuntos originales del paciente y el
+ * panel de respuesta/envío de Gestión Documental.
+ */
+export function isDedicatedAuditorView(
+  roleName?: string | null,
+  permissions?: string[] | null
+): boolean {
+  const perms = Array.isArray(permissions) ? permissions : []
+  const normRole = (roleName || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim()
+
+  if (
+    normRole === 'super admin' ||
+    normRole === 'admin institucion' ||
+    perms.includes('*') ||
+    perms.includes('documental.deliver') ||
+    perms.includes('requests.edit') ||
+    perms.includes('audit.assign')
+  ) {
+    return false
+  }
+
+  return normRole.includes('auditor') || perms.includes('audit.decide')
+}
+
 export function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return '0 KB'
   if (bytes < 1024) return `${bytes} B`

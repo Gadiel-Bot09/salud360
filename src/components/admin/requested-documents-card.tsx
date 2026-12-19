@@ -31,6 +31,7 @@ interface Props {
   curationMeta: DocumentCurationMeta | null
   assignedAreaName?: string | null
   canEditDocuments: boolean
+  hideExcludedForAuditor?: boolean
   catalogOptions: string[]
 }
 
@@ -40,6 +41,7 @@ export function RequestedDocumentsCard({
   curationMeta,
   assignedAreaName = null,
   canEditDocuments,
+  hideExcludedForAuditor = false,
   catalogOptions,
 }: Props) {
   const router = useRouter()
@@ -206,8 +208,8 @@ export function RequestedDocumentsCard({
             ))}
           </div>
 
-          {/* Legal traceability toggle for patient-selected docs excluded by Gestión Documental */}
-          {excludedDocs.length > 0 && (
+          {/* Legal traceability toggle for patient-selected docs excluded by Gestión Documental (hidden for pure Auditor view) */}
+          {!hideExcludedForAuditor && excludedDocs.length > 0 && (
             <div className="pt-1 border-t border-indigo-200/70">
               <button
                 type="button"

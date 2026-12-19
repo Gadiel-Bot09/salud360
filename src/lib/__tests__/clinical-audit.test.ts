@@ -12,6 +12,7 @@ import {
   detectLatestDeliveryChannel,
   normalizeDeliveryChannel,
   isClinicalHistoryAuditTarget,
+  isDedicatedAuditorView,
 } from '../clinical-audit'
 
 const MB = 1024 * 1024
@@ -360,5 +361,16 @@ describe('Clinical Audit Governance & Hybrid Delivery (src/lib/clinical-audit.ts
     expect(
       isClinicalHistoryAuditTarget({ appointmentsModuleEnabled: true, type: 'Cita Médica', auditStatus: 'in_audit' })
     ).toBe(true)
+  })
+
+  it('activa la vista limpia exclusiva de Auditor solo para rol Auditor puro (y nunca para Gestión Documental ni Admins)', () => {
+    // Auditor puro -> true (oculta adjuntos del paciente y panel de Gestión de Estado)
+    expect(isDedicatedAuditorView('Auditor', ['requests.view', 'audit.decide', 'reports.view'])).toBe(true)
+    expect(isDedicatedAuditorView('Auditor Médico', ['requests.view', 'audit.decide'])).toBe(true)
+
+    // Gestión Documental, Admin Institución y Super Admin -> false (conservan vista completa)
+    expect(isDedicatedAuditorView('Gestión Documental', ['requests.view', 'requests.edit', 'audit.assign', 'documental.deliver'])).toBe(false)
+    expect(isDedicatedAuditorView('Admin Institución', ['requests.view', 'requests.edit', 'audit.assign', 'audit.decide', 'documental.deliver'])).toBe(false)
+    expect(isDedicatedAuditorView('Super Admin', ['*'])).toBe(false)
   })
 })
