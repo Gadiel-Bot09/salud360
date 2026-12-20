@@ -103,26 +103,6 @@ async function loadInstitutionLogoAsset(
     }
   }
 
-  // 3. Soporte opcional para logotipos SVG (rasterizado a PNG si @resvg/resvg-js está disponible)
-  const headStr = imgBuffer.subarray(0, 120).toString('utf8').trim()
-  if (headStr.startsWith('<svg') || headStr.includes('<svg')) {
-    try {
-      const { Resvg } = await import('@resvg/resvg-js')
-      const resvg = new Resvg(imgBuffer, { fitTo: { mode: 'width', value: 420 } })
-      const pngData = resvg.render()
-      const pngBuf = Buffer.from(pngData.asPng())
-      const pngInfo = inspectImageBuffer(pngBuf)
-      return {
-        dataUrl: `data:image/png;base64,${pngBuf.toString('base64')}`,
-        format: 'PNG',
-        width: pngInfo.width || pngData.width,
-        height: pngInfo.height || pngData.height,
-      }
-    } catch {
-      return null
-    }
-  }
-
   return null
 }
 
