@@ -287,19 +287,35 @@ export async function POST(request: Request) {
             }
         }
 
-        // Fetch institution branding once for both email and legal PDF generation
-        let instData: { name: string; logo_url?: string | null; colors?: any } | null = null
+        // Fetch full institution branding once for both email and official ISO/SOGC legal PDF generation
+        let instData: any = null
         try {
-            const { data } = await supabase
+            const { data, error: instErr } = await supabase
                 .from('institutions')
-                .select('name, logo_url, colors')
+                .select('name, slug, logo_url, colors, tagline, address, phone, contact_email, codigo_prestador')
                 .eq('id', institutionId)
                 .single()
-            instData = data
+            if (!instErr && data) {
+                instData = data
+            } else {
+                const { data: basicInst } = await supabase
+                    .from('institutions')
+                    .select('name, slug, logo_url, colors')
+                    .eq('id', institutionId)
+                    .single()
+                instData = basicInst
+            }
             await sendEmailConfirmation(email, radicado, fullName, requestType, patientData, instData)
         } catch(e) { console.error('Email failed, but request succeeded:', e) }
 
-        // Document Generation (PDF oficial firmado + plantillas .docx en MinIO)
+        // Resolve public origin for QR verification link inside official legal PDF
+        const reqHost = request.headers.get('x-forwarded-host') || request.headers.get('host') || ''
+        const reqProto =
+            request.headers.get('x-forwarded-proto') ||
+            (reqHost.includes('localhost') || reqHost.startsWith('127.') ? 'http' : 'https')
+        const appOrigin = reqHost ? `${reqProto}://${reqHost}` : (process.env.NEXT_PUBLIC_APP_URL || '')
+
+        // Document Generation (PDF oficial ISO/SOGC con logo, firma digital y QR + plantillas .docx en MinIO)
         try {
             await generateLegalDocuments(institutionId, requestId, patientData, requestType, {
                 radicado,
@@ -308,6 +324,8 @@ export async function POST(request: Request) {
                 email,
                 phone,
                 fullName,
+                canal,
+                appOrigin,
                 signatures: signatureMap,
                 institution: instData,
             })

@@ -4,6 +4,10 @@ import {
   matchesTemplateTrigger,
   interpolateTemplateText,
   renderLegalDocumentPdf,
+  inspectImageDataUrl,
+  fitImageInBox,
+  deriveLegalDocumentCode,
+  computeDocumentIntegrityHash,
 } from '../legal-pdf'
 import { CLINICAL_HISTORY_LEGAL_PRESETS } from '../legal-template-presets'
 import { CLINICAL_HISTORY_TEMPLATE } from '../form-template'
@@ -113,15 +117,47 @@ describe('Legal PDF Engine & Triggers (src/lib/legal-pdf.ts)', () => {
       templateName: deceasedPreset.name,
       rawContent: deceasedPreset.htmlContent,
       institutionName: 'Clínica Regional Alta Complejidad',
-      primaryColor: '#0f766e',
-      radicado: 'RAD-2026-SYS-TEST99',
+      primaryColor: '#00b020',
+      institutionLogo: { dataUrl: TINY_PNG_DATA_URL, format: 'PNG', width: 320, height: 120 },
+      institutionAddress: 'Calle 30 # 12-45, Montería',
+      institutionPhone: '(604) 782 0000',
+      institutionEmail: 'archivo@traumasyfracturas.com',
+      institutionCodigoPrestador: '230010012301',
+      canal: 'online',
+      radicado: 'TYF-26-0002',
       requestType: 'Solicitud de Copia de Historia Clínica',
       variableMap: vars,
       signatures: { 'Firma Digital del Solicitante': TINY_PNG_DATA_URL },
+      qrCodeDataUrl: TINY_PNG_DATA_URL,
+      requestedDocumentLabels: ['Historia Clínica Completa', 'Epicrisis', 'FURIPS (Accidente de Tránsito / SOAT)'],
     })
 
     expect(Buffer.isBuffer(pdfBuffer)).toBe(true)
-    expect(pdfBuffer.length).toBeGreaterThan(1500)
+    expect(pdfBuffer.length).toBeGreaterThan(2000)
     expect(pdfBuffer.subarray(0, 5).toString('ascii')).toBe('%PDF-')
+  })
+
+  it('calcula códigos ISO/SOGC, huella SHA-256 determinista y ajuste proporcional de logo/firma sin deformación', () => {
+    expect(deriveLegalDocumentCode('Formato Solicitud de Historia Clínica — Titular')).toBe('GD-HC-01')
+    expect(deriveLegalDocumentCode('Formato Solicitud de Historia Clínica — Tercero Autorizado')).toBe('GD-HC-02')
+    expect(deriveLegalDocumentCode('Formato Solicitud de Historia Clínica — Paciente Fallecido')).toBe('GD-HC-03')
+    expect(deriveLegalDocumentCode('Formato Solicitud de Historia Clínica — Menor de Edad')).toBe('GD-HC-04')
+
+    const hashA = computeDocumentIntegrityHash(['TYF-26-0002', '1067897726', 'Ricardo'])
+    const hashB = computeDocumentIntegrityHash(['TYF-26-0002', '1067897726', 'Ricardo'])
+    const hashC = computeDocumentIntegrityHash(['TYF-26-0002', '1067897726', 'Alterado'])
+    expect(hashA).toMatch(/^[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$/)
+    expect(hashA).toBe(hashB)
+    expect(hashA).not.toBe(hashC)
+
+    const pngInfo = inspectImageDataUrl(TINY_PNG_DATA_URL)
+    expect(pngInfo).toEqual({ format: 'PNG', width: 1, height: 1 })
+
+    // Logo panorámico (400x100) dentro de caja 32x19 -> conserva relación 4:1 (32x8 centrado verticalmente)
+    const fitted = fitImageInBox(400, 100, 32, 19)
+    expect(fitted.w).toBeCloseTo(32, 4)
+    expect(fitted.h).toBeCloseTo(8, 4)
+    expect(fitted.offsetX).toBeCloseTo(0, 4)
+    expect(fitted.offsetY).toBeCloseTo(5.5, 4)
   })
 })
