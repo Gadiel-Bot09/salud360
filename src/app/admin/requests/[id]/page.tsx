@@ -35,6 +35,7 @@ import { S3Client, GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { StatusManagementForm } from '@/components/admin/status-management-form'
 import { RequestAttachmentsViewer } from '@/components/admin/request-attachments-viewer'
+import { RegenerateLegalPdfButton } from '@/components/admin/regenerate-legal-pdf-button'
 import { ClinicalAuditPanel, type AuditorCandidate } from '@/components/admin/clinical-audit-panel'
 import { RequestedDocumentsCard } from '@/components/admin/requested-documents-card'
 import { CopyButton } from '@/components/admin/copy-button'
@@ -1011,13 +1012,28 @@ export default async function RequestDetailPage({ params }: { params: { id: stri
               />
             )}
 
-            {/* 4. Patient Documents (Hidden for dedicated Auditor role to keep workspace clean and focused on Gestão Doc. assignment) */}
+            {/* 4. Patient Documents (Hidden for dedicated Auditor role to keep workspace clean and focused on Gestión Doc. assignment) */}
             {!isAuditorOnlyView && (
-              <RequestAttachmentsViewer
-                title="Documentos del Paciente"
-                attachments={patientAttachments}
-                variant="patient"
-              />
+              patientAttachments.length > 0 ? (
+                <RequestAttachmentsViewer
+                  title="Documentos del Paciente"
+                  attachments={patientAttachments}
+                  variant="patient"
+                  headerAction={
+                    canAssignAudit && instModules.legal_templates ? (
+                      <RegenerateLegalPdfButton requestId={request.id} />
+                    ) : undefined
+                  }
+                />
+              ) : canAssignAudit && instModules.legal_templates ? (
+                <div className="rounded-2xl border border-slate-200 bg-white px-6 py-4 flex items-center justify-between gap-3 shadow-sm">
+                  <div>
+                    <p className="text-sm font-bold text-slate-700 uppercase tracking-wider">Documentos del Paciente</p>
+                    <p className="text-xs text-slate-400 mt-0.5">Sin adjuntos del solicitante aún. Puedes generar el formato legal oficial en PDF.</p>
+                  </div>
+                  <RegenerateLegalPdfButton requestId={request.id} />
+                </div>
+              ) : null
             )}
 
             {/* 5. Clinic Response Attachments (Only renders if Gestión Documental uploaded files) */}

@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf'
 import { createHash } from 'crypto'
-import { nowCO } from '@/lib/utils'
+import { toZonedTime } from 'date-fns-tz'
+import { nowCO, TZ_CO } from '@/lib/utils'
 import { extractRequestedDocuments, serializeRequestedDocuments } from '@/lib/requested-documents'
 
 export interface LegalPdfImageAsset {
@@ -206,6 +207,7 @@ export function buildTemplateVariableMap(params: {
   phone?: string
   fullName?: string
   institutionName?: string
+  referenceDate?: Date | string | null
 }): Record<string, string> {
   const {
     patientData,
@@ -217,9 +219,10 @@ export function buildTemplateVariableMap(params: {
     phone = '',
     fullName = '',
     institutionName = 'Salud360',
+    referenceDate = null,
   } = params
 
-  const today = nowCO()
+  const today = referenceDate ? toZonedTime(new Date(referenceDate), TZ_CO) : nowCO()
   const resolvedName = fullName || patientData?.fullName || patientData?.['Nombre Completo'] || ''
   const resolvedPhone = phone || patientData?.phone || patientData?.['Teléfono de Contacto'] || ''
   const resolvedDocType = documentType || patientData?.documentType || patientData?.['Tipo de Identificación'] || ''

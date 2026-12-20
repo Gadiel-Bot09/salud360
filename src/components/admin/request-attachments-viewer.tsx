@@ -33,6 +33,7 @@ interface Props {
   title: string
   attachments: AttachmentItem[]
   variant?: 'patient' | 'admin'
+  headerAction?: React.ReactNode
 }
 
 function parseFileName(rawName: string): { category: string | null; cleanName: string } {
@@ -49,7 +50,7 @@ function formatSize(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(2)} MB`
 }
 
-export function RequestAttachmentsViewer({ title, attachments, variant = 'patient' }: Props) {
+export function RequestAttachmentsViewer({ title, attachments, variant = 'patient', headerAction }: Props) {
   const [previewIndex, setPreviewIndex] = useState<number | null>(null)
 
   if (!attachments || attachments.length === 0) return null
@@ -100,7 +101,8 @@ export function RequestAttachmentsViewer({ title, attachments, variant = 'patien
             </h2>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap justify-end">
+            {headerAction}
             <span className="text-[11px] text-slate-400 hidden sm:inline">
               Clic en cualquier documento para previsualizar
             </span>

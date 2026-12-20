@@ -34,6 +34,7 @@ export interface GenerateLegalDocsOptions {
   fullName?: string
   canal?: 'online' | 'presencial'
   appOrigin?: string
+  referenceDate?: Date | string | null
   signatures?: Record<string, string>
   institution?: GenerateLegalDocsInstitution | null
 }
@@ -142,7 +143,7 @@ export async function generateLegalDocuments(
   patientData: Record<string, any>,
   requestType: string,
   options: GenerateLegalDocsOptions = {}
-) {
+): Promise<{ generatedCount: number; generatedNames: string[] }> {
   const supabase = createClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.SUPABASE_SERVICE_ROLE_KEY!
@@ -154,7 +155,9 @@ export async function generateLegalDocuments(
     .select('*')
     .eq('institution_id', institutionId)
 
-  if (!templates || templates.length === 0) return
+  if (!templates || templates.length === 0) {
+    return { generatedCount: 0, generatedNames: [] }
+  }
 
   // Obtener branding institucional completo (logo, colores, dirección, teléfono, REPS)
   let instMeta: GenerateLegalDocsInstitution = { ...(options.institution || {}) }
@@ -202,6 +205,7 @@ export async function generateLegalDocuments(
     phone: options.phone,
     fullName: options.fullName,
     institutionName: instName,
+    referenceDate: options.referenceDate,
   })
 
   const requestedDocs = extractRequestedDocuments(patientData)
@@ -232,6 +236,8 @@ export async function generateLegalDocuments(
         }),
       ])
     : [null, null]
+
+  const generatedNames: string[] = []
 
   for (const template of templates) {
     try {
@@ -350,9 +356,12 @@ export async function generateLegalDocuments(
           file_type: mimeType,
           file_size: finalBuffer.length,
         })
+        generatedNames.push(fileName)
       }
     } catch (e) {
       console.error(`Error generando plantilla ${template.name}:`, e)
     }
   }
+
+  return { generatedCount: generatedNames.length, generatedNames }
 }

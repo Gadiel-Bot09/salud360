@@ -3,8 +3,12 @@
 import { createClient } from '@/lib/supabase/server'
 import { createClient as createAdminClient } from '@supabase/supabase-js'
 import { revalidatePath } from 'next/cache'
+import { headers } from 'next/headers'
+import { S3Client, GetObjectCommand, DeleteObjectCommand } from '@aws-sdk/client-s3'
 import { sendStatusUpdateEmail } from '@/lib/brevo'
-import { AUDIT_STATUS_META, canUserActAsAuditor, normalizeAuditStatus, type AuditDecision } from '@/lib/clinical-audit'
+import { AUDIT_STATUS_META, canUserActAsAuditor, isDedicatedAuditorView, normalizeAuditStatus, type AuditDecision } from '@/lib/clinical-audit'
+import { generateLegalDocuments } from '@/lib/document-generator'
+import { inspectImageBuffer } from '@/lib/legal-pdf'
 import {
   AUDIT_ASSIGNMENT_JSON_KEY,
   extractAuditAreaAssignment,
@@ -986,4 +990,165 @@ export async function revokeDeliveryLink(params: { linkId: string; requestId: st
 
   revalidatePath(`/admin/requests/${params.requestId}`)
   return { success: true }
+}
+
+/**
+ * Regenera el PDF Oficial Legal (formato controlado ISO/SOGC con logotipo, ficha estructurada,
+ * huella SHA-256 y código QR) para una solicitud ya radicada, recuperando la firma manuscrita
+ * original desde MinIO S3 y conservando la fecha/hora exacta de radicación.
+ */
+export async function regenerateOfficialLegalPdf(params: { requestId: string }) {
+  const caller = await getCallerAuthContext()
+  if (!caller) return { success: false, error: 'Sesión no válida.' }
+
+  if (isDedicatedAuditorView(caller.roleName, caller.permissions)) {
+    return { success: false, error: 'Solo Gestión Documental o Administradores pueden regenerar el PDF oficial.' }
+  }
+
+  if (
+    !caller.hasPerm('audit.assign') &&
+    !caller.hasPerm('requests.edit') &&
+    !caller.hasPerm('documental.deliver')
+  ) {
+    return { success: false, error: 'No tienes permisos para regenerar documentos legales.' }
+  }
+
+  const admin = getAdminSupabase()
+  const { data: reqRow, error: reqErr } = await admin
+    .from('requests')
+    .select(
+      'id, institution_id, radicado, type, status, canal, created_at, patient_document_type, patient_document_number, patient_email, patient_data_json, request_attachments(id, file_name, file_path, file_type)'
+    )
+    .eq('id', params.requestId)
+    .single()
+
+  if (reqErr || !reqRow) {
+    return { success: false, error: 'Solicitud no encontrada.' }
+  }
+
+  if (!caller.isSuperAdmin && caller.institutionId !== reqRow.institution_id) {
+    return { success: false, error: 'Sin acceso a esta institución.' }
+  }
+
+  const s3 = new S3Client({
+    region: 'us-east-1',
+    endpoint: process.env.MINIO_ENDPOINT,
+    credentials: {
+      accessKeyId: process.env.MINIO_ACCESS_KEY!,
+      secretAccessKey: process.env.MINIO_SECRET_KEY!,
+    },
+    forcePathStyle: true,
+  })
+  const bucketName = process.env.MINIO_BUCKET_NAME!
+
+  const allAttachments = Array.isArray((reqRow as any).request_attachments)
+    ? ((reqRow as any).request_attachments as Array<{
+        id: string
+        file_name: string
+        file_path: string
+        file_type: string | null
+      }>)
+    : []
+
+  // 1. Recuperar firma manuscrita original del solicitante almacenada en MinIO S3
+  const signatures: Record<string, string> = {}
+  const signatureAttachments = allAttachments.filter(att => {
+    if (!att.file_path || att.file_path.includes('/admin/')) return false
+    if (att.file_name?.startsWith('[Formato Oficial]')) return false
+    const normName = (att.file_name || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+    const isImg =
+      (att.file_type || '').startsWith('image/') ||
+      /\.(png|jpe?g)$/i.test(att.file_name || '')
+    return isImg && (normName.includes('firma') || normName.includes('signature'))
+  })
+
+  for (const sigAtt of signatureAttachments) {
+    try {
+      const s3Res = await s3.send(new GetObjectCommand({ Bucket: bucketName, Key: sigAtt.file_path }))
+      const bytes = await s3Res.Body?.transformToByteArray()
+      if (!bytes || bytes.length < 24) continue
+      const buf = Buffer.from(bytes)
+      const info = inspectImageBuffer(buf)
+      if (!info.format) continue
+      const mime = info.format === 'JPEG' ? 'image/jpeg' : 'image/png'
+      const labelMatch = sigAtt.file_name.match(/^\[([^\]]+)\]/)
+      const sigLabel = labelMatch ? labelMatch[1].trim() : 'Firma Digital del Solicitante'
+      signatures[sigLabel] = `data:${mime};base64,${buf.toString('base64')}`
+    } catch (sigErr) {
+      console.warn('Could not load signature from MinIO for PDF regeneration:', sigErr)
+    }
+  }
+
+  // 2. Identificar formatos legales previos para reemplazarlos solo SI el nuevo genera con éxito
+  const oldOfficialAttachments = allAttachments.filter(
+    att => !att.file_path?.includes('/admin/') && (att.file_name || '').startsWith('[Formato Oficial]')
+  )
+
+  let appOrigin = process.env.NEXT_PUBLIC_APP_URL || ''
+  try {
+    const hdrs = await headers()
+    const host = hdrs.get('x-forwarded-host') || hdrs.get('host')
+    if (host) {
+      const proto = hdrs.get('x-forwarded-proto') || (host.includes('localhost') || host.startsWith('127.') ? 'http' : 'https')
+      appOrigin = `${proto}://${host}`
+    }
+  } catch { /* fallback to NEXT_PUBLIC_APP_URL */ }
+
+  const pJson = (reqRow.patient_data_json || {}) as Record<string, any>
+  const fullName = pJson.fullName || pJson['Nombre Completo'] || ''
+  const phone = pJson.phone || pJson['Teléfono de Contacto'] || ''
+  const canal: 'online' | 'presencial' = reqRow.canal === 'presencial' || pJson.canal === 'presencial' ? 'presencial' : 'online'
+
+  const genRes = await generateLegalDocuments(
+    reqRow.institution_id,
+    reqRow.id,
+    pJson,
+    reqRow.type || 'Solicitud de Copia de Historia Clínica',
+    {
+      radicado: reqRow.radicado,
+      documentType: reqRow.patient_document_type || '',
+      documentNumber: reqRow.patient_document_number || '',
+      email: reqRow.patient_email || '',
+      phone: String(phone || ''),
+      fullName: String(fullName || ''),
+      canal,
+      appOrigin,
+      referenceDate: reqRow.created_at,
+      signatures,
+    }
+  )
+
+  if (!genRes || genRes.generatedCount === 0) {
+    return {
+      success: false,
+      error: 'No se encontró ninguna plantilla legal coincidente para esta solicitud. Verifica tus Plantillas Legales.',
+    }
+  }
+
+  // 3. Limpiar PDFs oficiales anteriores reemplazados para evitar duplicados
+  if (oldOfficialAttachments.length > 0) {
+    const oldIds = oldOfficialAttachments.map(a => a.id)
+    await admin.from('request_attachments').delete().in('id', oldIds)
+    for (const oldAtt of oldOfficialAttachments) {
+      if (!oldAtt.file_path) continue
+      try {
+        await s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key: oldAtt.file_path }))
+      } catch { /* non-critical cleanup */ }
+    }
+  }
+
+  await admin.from('request_history').insert({
+    request_id: reqRow.id,
+    action: 'PDF Oficial regenerado con formato ISO/SOGC',
+    from_status: reqRow.status,
+    to_status: reqRow.status,
+    user_id: caller.userId,
+    comment: `Formato legal actualizado por ${caller.fullName} (${genRes.generatedNames.join(', ')}) conservando fecha original de radicación y firma electrónica del solicitante.`,
+  })
+
+  revalidatePath(`/admin/requests/${reqRow.id}`)
+  return { success: true, generatedNames: genRes.generatedNames }
 }

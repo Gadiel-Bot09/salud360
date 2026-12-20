@@ -159,5 +159,15 @@ describe('Legal PDF Engine & Triggers (src/lib/legal-pdf.ts)', () => {
     expect(fitted.h).toBeCloseTo(8, 4)
     expect(fitted.offsetX).toBeCloseTo(0, 4)
     expect(fitted.offsetY).toBeCloseTo(5.5, 4)
+
+    // referenceDate conserva fecha/hora original de radicación en Colombia (UTC-5) al regenerar PDF
+    const historicalVars = buildTemplateVariableMap({
+      patientData: {},
+      radicado: 'TYF-26-0002',
+      referenceDate: '2026-12-19T08:25:00.000Z',
+    })
+    expect(historicalVars.dia_actual).toBe('19')
+    expect(historicalVars.mes_actual).toBe('diciembre')
+    expect(historicalVars.anio_actual).toBe('2026')
   })
 })
